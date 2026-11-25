@@ -13,12 +13,34 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 
 #include "../include/rabin.h"
+#include "bench_plot.h"
 #include "test_util.h"
+
+static uint64_t run_bpsw_bench(void* ctx, size_t iters)
+{
+  const rz_t* n = (const rz_t*)ctx;
+  uint64_t hits = 0;
+  for (size_t j = 0; j < iters; j++) {
+    hits += rz_bpsw(n) ? 1ULL : 0ULL;
+  }
+  return hits;
+}
+
+static uint64_t run_qft_bench(void* ctx, size_t iters)
+{
+  const rz_t* n = (const rz_t*)ctx;
+  uint64_t hits = 0;
+  for (size_t j = 0; j < iters; j++) {
+    hits += rz_is_prime_qft(n) ? 1ULL : 0ULL;
+  }
+  return hits;
+}
 
 /* Oracle-verified vectors: n, Selfridge Q = (1 - D)/4 with (D|n) = -1. */
 typedef struct {
@@ -311,38 +333,37 @@ int main(void)
 
   int rc = TEST_REPORT();
 
-  /* benchmark (kept from the original suite) */
-  int iterations = 100;
-  int bits = 2048;
-  rz_t n;
-  rz_init(&n);
-  if (rz_gen_prime(&n, bits) == RABIN_SUCCESS) {
-    printf("Benchmarking BPSW: %d iterations at %d bits...\n", iterations,
-           bits);
+  size_t iterations = 100;
+  int bits[] = {100, 200, 256, 512, 1000};
+  size_t num_sizes = sizeof(bits) / sizeof(bits[0]);
 
-    struct timespec start, end;
-    clock_gettime(CLOCK_MONOTONIC, &start);
-    for (int i = 0; i < iterations; i++) rz_bpsw(&n);
-    clock_gettime(CLOCK_MONOTONIC, &end);
+  rz_t* primes = calloc(num_sizes, sizeof(rz_t));
+  bench_case_t* cases = calloc(num_sizes, sizeof(bench_case_t));
+  size_t built = 0;
 
-    double total_time =
-        (end.tv_sec - start.tv_sec) + (end.tv_nsec - start.tv_nsec) / 1e9;
-    printf("Total Time:  %.4f s\n", total_time);
-    printf("Throughput:  %.2f tests/sec\n", iterations / total_time);
+  if (primes && cases) {
+    for (size_t i = 0; i < num_sizes; i++) {
+      rz_init(&primes[built]);
+      if (rz_gen_prime(&primes[built], bits[i]) == RABIN_SUCCESS) {
+        cases[built] = (bench_case_t){.bits = bits[i], .ctx = &primes[built]};
+        built++;
+      } else {
+        rz_clear(&primes[built]);
+      }
+    }
 
-    printf("Benchmarking Quadratic Frobenius: %d iterations at %d bits...\n",
-           iterations, bits);
+    bench_algo_t algos[] = {
+        {"BPSW", "\x1b[36m", run_bpsw_bench},
+        {"QFT", "\x1b[33m", run_qft_bench},
+    };
 
-    clock_gettime(CLOCK_MONOTONIC, &start);
-    for (int i = 0; i < iterations; i++) rz_is_prime_qft(&n);
-    clock_gettime(CLOCK_MONOTONIC, &end);
+    bench_run_and_plot("Primality", algos, sizeof(algos) / sizeof(algos[0]),
+                       cases, built, iterations);
 
-    total_time =
-        (end.tv_sec - start.tv_sec) + (end.tv_nsec - start.tv_nsec) / 1e9;
-    printf("Total Time:  %.4f s\n", total_time);
-    printf("Throughput:  %.2f tests/sec\n", iterations / total_time);
+    for (size_t i = 0; i < built; i++) rz_clear(&primes[i]);
   }
-  rz_clear(&n);
 
+  free(primes);
+  free(cases);
   return rc;
 }
