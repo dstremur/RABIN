@@ -60,6 +60,7 @@ dkms.conf
 
 build/
 rabin.pc
+/rb_test
 
 PLAN.md
 plan.md

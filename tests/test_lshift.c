@@ -239,6 +239,66 @@ static void benchmark_lshift(int bits, double target_sec, gmp_randstate_t state)
 // Time budget scales down with size: the largest sizes need only 1-2
 // iterations to be representative, and this keeps the total run time of
 // the extended size list reasonable.
+// =============================================================================
+// PART 1b: rz_lshift1_add (magnitude semantics per its @warning, carry
+// limbs, sign preservation, NULL rejection)
+// =============================================================================
+
+static void run_lshift1_add_cases()
+{
+  printf("\n--- rz_lshift1_add: edge cases ---\n");
+
+  static const struct {
+    const char* in;
+    int bit;
+    const char* out;
+  } cases[] = {
+      {"0", 1, "1"},
+      {"0", 0, "0"},
+      {"1", 1, "3"},
+      {"3", 1, "7"},
+      {"3", 0, "6"},
+      /* magnitude semantics: sign(r) * (2*|r| + bit), so for negative r
+       * this is NOT 2r + bit */
+      {"-3", 1, "-7"},
+      {"-3", 0, "-6"},
+      /* carry into a new limb */
+      {"18446744073709551615", 1, "36893488147419103231"}, /* 2^65 - 1 */
+      {"-18446744073709551615", 1, "-36893488147419103231"},
+      {"18446744073709551616", 1, "36893488147419103233"}, /* 2^65 + 1 */
+  };
+
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    rz_t r;
+    rz_init(&r);
+    rz_init_val(&r, cases[i].in);
+
+    if (rz_lshift1_add(&r, cases[i].bit) != RABIN_SUCCESS) {
+      fprintf(stderr, "[FATAL ERROR] rz_lshift1_add(%s, %d) failed\n",
+              cases[i].in, cases[i].bit);
+      exit(EXIT_FAILURE);
+    }
+
+    char* s = rz_to_string(&r);
+    if (s == NULL || strcmp(s, cases[i].out) != 0) {
+      fprintf(stderr,
+              "[FATAL ERROR] rz_lshift1_add(%s, %d) = %s, expected %s\n",
+              cases[i].in, cases[i].bit, s ? s : "(null)", cases[i].out);
+      free(s);
+      exit(EXIT_FAILURE);
+    }
+    free(s);
+    rz_clear(&r);
+  }
+
+  if (rz_lshift1_add(NULL, 1) != RABIN_ERR_NULL_PTR) {
+    fprintf(stderr, "[FATAL ERROR] rz_lshift1_add(NULL) not rejected\n");
+    exit(EXIT_FAILURE);
+  }
+
+  printf("all rz_lshift1_add cases passed\n");
+}
+
 static double bench_budget(int bits)
 {
   if (bits <= 32768) return 1.0;
@@ -254,6 +314,7 @@ int main()
   srand((unsigned int)time(NULL));
 
   run_edge_cases();
+  run_lshift1_add_cases();
   run_random(state);
 
   print_table_header();

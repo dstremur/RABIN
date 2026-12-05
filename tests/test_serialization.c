@@ -111,6 +111,47 @@ TEST(rz_round_trip)
   rz_clear_multi(&a, &b, NULL);
 }
 
+TEST(rz_init_val_strictness)
+{
+  rz_t a;
+  rz_init(&a);
+
+  /* A string with no digits at all is a parse error, not zero (the old
+   * code silently returned 0 with SUCCESS for inputs like "abc"). */
+  TEST_ASSERT(rz_init_val(&a, "") == RABIN_ERR_INVALID_ARG, "empty string");
+  TEST_ASSERT(rz_init_val(&a, "abc") == RABIN_ERR_INVALID_ARG, "no digits");
+  TEST_ASSERT(rz_init_val(&a, "-") == RABIN_ERR_INVALID_ARG, "sign only");
+  TEST_ASSERT(rz_init_val(&a, " .-,") == RABIN_ERR_INVALID_ARG,
+              "punctuation only");
+
+  /* After a rejection the value is a valid +0. */
+  TEST_ASSERT(rz_is_zero(&a) && !a.is_neg, "rejected parse leaves +0");
+
+  /* NULL arguments. */
+  TEST_ASSERT(rz_init_val(NULL, "1") == RABIN_ERR_NULL_PTR, "NULL value");
+  TEST_ASSERT(rz_init_val(&a, NULL) == RABIN_ERR_NULL_PTR, "NULL string");
+
+  /* Non-digit characters are skipped: "12ab34" parses as 1234. */
+  TEST_ASSERT(rz_init_val(&a, "12ab34") == RABIN_SUCCESS, "skip non-digits");
+  TEST_ASSERT(rz_is_eq_i64(&a, 1234), "12ab34 == 1234");
+
+  TEST_ASSERT(rz_init_val(&a, "-1 2-3 4") == RABIN_SUCCESS, "spaced parse");
+  TEST_ASSERT(rz_is_eq_i64(&a, -1234), "-1 2-3 4 == -1234");
+
+  /* Zero never carries a sign: "-0" and "-000" parse to +0. */
+  TEST_ASSERT(rz_init_val(&a, "-0") == RABIN_SUCCESS, "-0 parses");
+  TEST_ASSERT(rz_is_zero(&a) && !a.is_neg, "-0 is +0");
+  TEST_ASSERT(rz_init_val(&a, "-000") == RABIN_SUCCESS, "-000 parses");
+  TEST_ASSERT(rz_is_zero(&a) && !a.is_neg, "-000 is +0");
+
+  /* Previous contents are replaced, not accumulated. */
+  TEST_ASSERT(rz_init_val(&a, BIGSTR) == RABIN_SUCCESS, "bigstr parse");
+  TEST_ASSERT(rz_init_val(&a, "7") == RABIN_SUCCESS, "reparse over big");
+  TEST_ASSERT(rz_is_eq_i64(&a, 7), "reparse replaces");
+
+  rz_clear(&a);
+}
+
 TEST(rq_round_trip)
 {
   static const struct {
@@ -560,6 +601,7 @@ int main(void)
   rz_init_constants();
 
   RUN_TEST(rz_round_trip);
+  RUN_TEST(rz_init_val_strictness);
   RUN_TEST(rq_round_trip);
   RUN_TEST(rvec_round_trip);
   RUN_TEST(rmat_round_trip);

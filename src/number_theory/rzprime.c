@@ -47,6 +47,7 @@
 #include "../../include/rzrabin.h"
 #include "../../include/rzrand.h"
 #include "../../include/u64.h"
+#include "../core/rz_internal.h"
 #include "rzlucas_internal.h"
 
 rabin_err_t rz_gen_prime(rz_t* p, int bits)
@@ -159,19 +160,29 @@ bool rz_is_prime_mr_deterministic(const rz_t* n)
   rz_t log_n = {0};
   rz_t bound = {0};
   rz_t n_min_2 = {0};
+  rz_t n_work = {0};  // non-const copy: rz_ln() does not modify its input
+                      // but its signature predates const-correctness
   rz_mont_ctx ctx = {0};
   bool ctx_initialized = false;
   bool composite = false;
 
-  rz_init_multi(&log_n, &bound, &n_min_2, NULL);
+  rz_init_multi(&log_n, &bound, &n_min_2, &n_work, NULL);
 
-  rz_set_i64(&bound, 2);
-  rz_sub(&n_min_2, n, &bound);
-
-  rz_ln(&log_n, n);
-  rz_sqr(&bound, &log_n);
-  rz_mul_i64(&log_n, &bound, 2);
-  rz_min(&bound, &n_min_2, &log_n);
+  // Witness bound min(n - 2, 2*ln^2(n)). If any setup step fails (e.g.
+  // OOM inside rz_ln) the bound is unusable: the old unchecked code left
+  // bound = 0, tested zero witnesses and returned "prime" for a
+  // composite. Fail closed instead.
+  rabin_err_t serr = rz_copy(&n_work, n);
+  if (serr == RABIN_SUCCESS) serr = rz_set_i64(&bound, 2);
+  if (serr == RABIN_SUCCESS) serr = rz_sub(&n_min_2, n, &bound);
+  if (serr == RABIN_SUCCESS) serr = rz_ln(&log_n, &n_work);
+  if (serr == RABIN_SUCCESS) serr = rz_sqr(&bound, &log_n);
+  if (serr == RABIN_SUCCESS) serr = rz_mul_i64(&log_n, &bound, 2);
+  if (serr == RABIN_SUCCESS) serr = rz_min(&bound, &n_min_2, &log_n);
+  if (serr != RABIN_SUCCESS) {
+    composite = true;
+    goto cleanup;
+  }
 
   // Initialize Montgomery context once for modulus n
   if (rz_mont_ctx_init(&ctx, n) != RABIN_SUCCESS) {
@@ -197,7 +208,7 @@ cleanup:
   if (ctx_initialized) {
     rz_mont_ctx_clear(&ctx);
   }
-  rz_clear_multi(&log_n, &bound, &n_min_2, NULL);
+  rz_clear_multi(&log_n, &bound, &n_min_2, &n_work, NULL);
 
   return !composite;
 }
@@ -349,8 +360,18 @@ cleanup:
 
 double rz_gen_rel_size()
 {
-  // Generate uniform random variable u in [0, 1]
-  double u = (double)rand() / RAND_MAX;
+  // Uniform u in [0, 1) from /dev/urandom: rand() is unseeded (identical
+  // sequences across runs) and shares libc state across threads. 53
+  // random bits fill a double mantissa exactly.
+  int fd = open("/dev/urandom", O_RDONLY);
+  if (fd < 0) return 0.75;  // safe fallback: callers need rel_size < 5/6
+
+  u64 bits = 0;
+  rabin_err_t err = rz_read_full(fd, &bits, sizeof(bits));
+  close(fd);
+  if (err != RABIN_SUCCESS) return 0.75;
+
+  double u = (double)(bits >> 11) / (double)((u64)1 << 53);
 
   return pow(2.0, u - 1.0);
 }
@@ -489,7 +510,15 @@ cleanup:
 rabin_err_t rz_gen_proth_primes(u64 count, u64 k, u64 c)
 {
   if (count == 0) return RABIN_ERR_INVALID_ARG;
-  if (k >= 64) return RABIN_ERR_INVALID_ARG;
+  // Proth form is c * 2^k + 1 with k >= 1; k = 0 degenerates to c + 1 and
+  // would also defeat the 64-bit boundary check below.
+  if (k < 1 || k >= 64) return RABIN_ERR_INVALID_ARG;
+
+  // The RZ_TWO/RZ_ONE globals must be initialized; zero-initialized
+  // constants would make every candidate 1 and spin the search forever.
+  if (rz_is_zero(&RZ_TWO) || rz_is_zero(&RZ_ONE)) {
+    return RABIN_ERR_INVALID_ARG;
+  }
 
   rz_t p_bn, c_bn, two_k;
   rz_init_multi(&p_bn, &c_bn, &two_k, NULL);
@@ -511,6 +540,15 @@ rabin_err_t rz_gen_proth_primes(u64 count, u64 k, u64 c)
   printf("static const uint64_t RNS_PRIMES[] = {\n");
 
   while (found < count) {
+    // 64-bit boundary check FIRST: curr_c * 2^k + 1 must fit in u64
+    // before it is used (the old end-of-loop check missed the very
+    // first iteration and could print a truncated limbs[0] value).
+    if (curr_c > (UINT64_MAX >> k)) {
+      printf("};\n");
+      err = RABIN_ERR_OVERFLOW;
+      goto cleanup;
+    }
+
     // 2. p = curr_c * (precomputed 2^k)
     if ((err = rz_set_u64(&c_bn, curr_c)) != RABIN_SUCCESS) break;
     if ((err = rz_mul(&p_bn, &two_k, &c_bn)) != RABIN_SUCCESS) break;
@@ -526,13 +564,6 @@ rabin_err_t rz_gen_proth_primes(u64 count, u64 k, u64 c)
     }
 
     curr_c += 2;
-
-    // 64-bit boundary check
-    if (curr_c > (UINT64_MAX >> k)) {
-      printf("};\n");
-      err = RABIN_ERR_OVERFLOW;
-      goto cleanup;
-    }
   }
 
   printf("};\n");
@@ -545,6 +576,11 @@ cleanup:
 rabin_err_t rns_gen_primes(u64 count)
 {
   if (count == 0) return RABIN_ERR_INVALID_ARG;
+
+  // The search subtracts RZ_TWO per step; if the constants were never
+  // initialized RZ_TWO is a zero-initialized struct, tmp never decreases
+  // and the loop prints the same number forever. Fail closed.
+  if (rz_is_zero(&RZ_TWO)) return RABIN_ERR_INVALID_ARG;
 
   u64 found = 0;
 
@@ -578,9 +614,23 @@ cleanup:
 
 u64 rz_optimal_table_len(u64 n, u64 B)
 {
-  double k = 0.4;
+  // B == 0 would trap on the integer divide below; n == 0 (or n*n*m <= 1)
+  // makes log() undefined or zero, which used to divide by zero / take
+  // log(0). The whole computation runs in double: n*n*m overflows u64
+  // for bit-sizes above ~2^21.
+  if (n == 0 || B == 0) return 0;
+
+  const double k = 0.4;
   u64 m = n / B;
-  return (u64)(k * n * m) / log(n * n * m);
+
+  double nd = (double)n;
+  double num = k * nd * (double)m;
+  double den = log(nd * nd * (double)m);
+  if (den <= 0.0 || num <= 0.0) return 0;
+
+  double len = num / den;
+  if (len >= 18446744073709551616.0) return UINT64_MAX;  // saturate
+  return (u64)len;
 }
 
 rabin_err_t rz_gen_provable_arithmetic(rz_t* p, u64 n, rzcert_t** cert_out)
@@ -588,6 +638,14 @@ rabin_err_t rz_gen_provable_arithmetic(rz_t* p, u64 n, rzcert_t** cert_out)
   const u64 num_bases = 20;
   if (p == NULL) return RABIN_ERR_NULL_PTR;
   if (cert_out != NULL) *cert_out = NULL;
+
+  // The algorithm works with the RZ_TWO/RZ_ONE globals; if
+  // rz_init_constants() was never called they are zero-initialized
+  // structs and every arithmetic step silently degenerates (the search
+  // below would loop forever). Fail closed.
+  if (rz_is_zero(&RZ_TWO) || rz_is_zero(&RZ_ONE)) {
+    return RABIN_ERR_INVALID_ARG;
+  }
 
   if (n < 64) {
     if (n > (u64)INT_MAX) return RABIN_ERR_INVALID_ARG;
@@ -626,7 +684,8 @@ rabin_err_t rz_gen_provable_arithmetic(rz_t* p, u64 n, rzcert_t** cert_out)
   }
 
   u64 s = rz_optimal_table_len(n, 64);
-  // the sieve table is a VLA; cap its size so the stack stays sane
+  // cap the sieve table size (it used to be a stack VLA of up to 4 MB,
+  // unsafe on worker threads with small stacks)
   if (s == 0 || s > 4096 * 1024) {
     rzcert_clear(F_cert);
     rz_clear(&F);
@@ -636,6 +695,15 @@ rabin_err_t rz_gen_provable_arithmetic(rz_t* p, u64 n, rzcert_t** cert_out)
     rzcert_clear(F_cert);
     rz_clear(&F);
     return RABIN_ERR_OVERFLOW;
+  }
+
+  // tab[i] = 1 iff some prime p < T_bound sieves the progression term
+  // N0 + i*a; heap-allocated instead of a VLA, freed in cleanup.
+  bool* tab = calloc(s + 1, sizeof(bool));
+  if (tab == NULL) {
+    rzcert_clear(F_cert);
+    rz_clear(&F);
+    return RABIN_ERR_OUT_OF_MEMORY;
   }
 
   rz_t t, A, B, exp, temp;
@@ -676,9 +744,8 @@ rabin_err_t rz_gen_provable_arithmetic(rz_t* p, u64 n, rzcert_t** cert_out)
 
     // Part 1: Trial division by primes < T_bound
 
-    // tab[i] = 1 iff N'_p + ia'_p = 0 mod p forall p < T_bound
-    bool tab[s + 1];
-    memset(tab, 0, sizeof(tab));
+    // reset the sieve table (allocated above the loop)
+    memset(tab, 0, (s + 1) * sizeof(bool));
 
     u64 T_bound = RZ_MAX(10 * n, 1000);
 
@@ -798,6 +865,7 @@ rabin_err_t rz_gen_provable_arithmetic(rz_t* p, u64 n, rzcert_t** cert_out)
 
   err = RABIN_SUCCESS;
 cleanup:
+  free(tab);
   if (F_cert != NULL) {
     rzcert_clear(F_cert);
   }

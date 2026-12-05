@@ -269,8 +269,11 @@ rabin_err_t rz_sqr(rz_t* r, const rz_t* a)
 {
   if (r == NULL || a == NULL) return RABIN_ERR_NULL_PTR;
 
-  if (a->size == 0) {
+  // a zero operand gives a clean non-negative zero (invariant: zero never
+  // carries a sign); the paths below would leave r->is_neg stale.
+  if (rz_is_zero(a)) {
     r->size = 0;
+    r->is_neg = false;
     if (r->capacity > 0) r->limbs[0] = 0;
     return RABIN_SUCCESS;
   }
@@ -322,8 +325,11 @@ rabin_err_t rz_mul(rz_t* r, const rz_t* a, const rz_t* b)
 {
   if (r == NULL || a == NULL || b == NULL) return RABIN_ERR_NULL_PTR;
 
-  if (a->size == 0 || b->size == 0) {
+  // a zero operand gives a clean non-negative zero (invariant: zero never
+  // carries a sign); the paths below would leave r->is_neg stale.
+  if (rz_is_zero(a) || rz_is_zero(b)) {
     r->size = 0;
+    r->is_neg = false;
     if (r->capacity > 0) r->limbs[0] = 0;
     return RABIN_SUCCESS;
   }
@@ -423,8 +429,11 @@ rabin_err_t rz_mul_fast(rz_t* res, const rz_t* a, const rz_t* b)
 {
   if (res == NULL || a == NULL || b == NULL) return RABIN_ERR_NULL_PTR;
 
-  if (a->size == 0 || b->size == 0) {
+  // a zero operand gives a clean non-negative zero (invariant: zero never
+  // carries a sign); the paths below would leave res->is_neg stale.
+  if (rz_is_zero(a) || rz_is_zero(b)) {
     res->size = 0;
+    res->is_neg = false;
     if (res->capacity > 0) res->limbs[0] = 0;
     return RABIN_SUCCESS;
   }
@@ -544,6 +553,9 @@ bool rz_is_prime_power(rz_t* p, const rz_t* n)
 {
   if (n == NULL) return false;
 
+  // Only n >= 2 can be a (positive) prime power; fail closed otherwise.
+  if (rz_is_zero(n) || n->is_neg || rz_is_eq_i64(n, 1)) return false;
+
   rz_t a, b, p_0, temp, r;
   rz_init_multi(&a, &b, &p_0, &temp, &r, NULL);
   if (rz_set_u64(&a, 1) != RABIN_SUCCESS) {
@@ -554,12 +566,17 @@ bool rz_is_prime_power(rz_t* p, const rz_t* n)
   bool verdict = false;
 
   // 2. [Compute GCD]
-  while (true) {
+  // Bound the number of trials: for composites whose gcd(a^n - a, n) is
+  // composite for every a tried (each fails BPSW and skips ahead), the
+  // old unbounded loop could spin forever. Fail closed after the cap.
+  const u64 max_trials = 10000;
+  for (u64 trial = 0; trial < max_trials; trial++) {
     if (rz_add_u64(&a, &a, 1) != RABIN_SUCCESS) break;
     if (rz_mod_exp(&b, &a, n, n) != RABIN_SUCCESS) break;
 
+    // gcd() works on magnitudes internally, so the sign of b - a does
+    // not matter (the old code forced temp.is_neg = false by hand).
     rz_sub(&temp, &b, &a);
-    temp.is_neg = false;
 
     if (rz_gcd(&p_0, &temp, n) != RABIN_SUCCESS) break;
 

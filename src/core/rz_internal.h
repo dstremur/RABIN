@@ -10,6 +10,8 @@
  * through rz_alloc().
  */
 
+#include <stddef.h>
+
 #include "../../include/rz.h"
 
 /**
@@ -26,5 +28,22 @@
  *         or RABIN_ERR_OUT_OF_MEMORY if the realloc fails.
  */
 rabin_err_t rz_alloc(rz_t* r, u64 capacity);
+
+/**
+ * @brief Read exactly len bytes from fd, retrying on EINTR and short reads.
+ *
+ * A single read() from /dev/urandom or a pipe may return fewer bytes than
+ * requested (or fail with EINTR); callers that need a full buffer would
+ * otherwise silently read uninitialized memory. Implemented in
+ * src/utils/rzrand.c.
+ *
+ * @param[in]    fd  Open file descriptor to read from.
+ * @param[out]   buf Buffer of at least len bytes.
+ * @param[in]    len Number of bytes to read.
+ *
+ * @return RABIN_SUCCESS if all len bytes were read, otherwise
+ *         RABIN_ERR_INVALID_ARG (error or EOF before len bytes).
+ */
+rabin_err_t rz_read_full(int fd, void* buf, size_t len);
 
 #endif

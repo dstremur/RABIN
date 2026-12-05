@@ -98,6 +98,40 @@ rabin_err_t rz_gen_safe_prime(rz_t* p, int bits);
  */
 bool rz_stronglucas(const rz_t* n, const rz_t* P, const rz_t* Q);
 
+/**
+ * @brief Deterministic Miller–Rabin primality test with every witness up
+ * to \f$\min(n - 2,\; 2 \ln^2 n)\f$.
+ *
+ * Tests \f$n\f$ against each witness \f$a = 2, 3, \ldots\f$ up to the
+ * bound \f$\min(n - 2,\; 2 \ln^2 n)\f$; \f$n\f$ is reported prime only if
+ * it passes all of them.
+ *
+ * @warning The bound \f$\min(n - 2,\; 2 \ln^2 n)\f$ is the classical
+ *          Miller–Rabin bound, which is unconditional only under the
+ *          Extended Riemann Hypothesis (ERH) for large \f$n\f$; without
+ *          ERH the smallest witness separating composites can be much
+ *          larger. For certificate-grade results use rz_bpsw() or
+ *          rz_provable_prime().
+ *
+ * Fails closed: if the witness-bound setup fails (e.g. out of memory)
+ * the function returns false instead of claiming primality.
+ *
+ * Complexity:
+ *   - Time: \f$O(\text{bound} \cdot n^2)\f$ — one modular exponentiation
+ *           per witness
+ *   - Auxiliary memory: \f$O(n)\f$ limbs for temporaries
+ *   - Output memory: \f$O(1)\f$
+ *
+ * @param[in] n Candidate; must be positive.
+ * @return true if \f$n\f$ passes every Miller–Rabin test below the bound
+ * (prime, or a strong pseudoprime to all those bases), false otherwise
+ * (including internal failures).
+ *
+ * @par Algorithm Reference:
+ * G. H. Miller, "Riemann's hypothesis and tests for primality," Journal
+ * of Computer and System Sciences, vol. 13, no. 3, 1976.
+ * @see rz_bpsw(), rz_provable_prime()
+ */
 bool rz_is_prime_mr_deterministic(const rz_t* n);
 
 /**
@@ -183,12 +217,17 @@ bool rz_check_lemma1(const rz_t* n, const rz_t* n_min1, const rz_t* a,
  * uniform in
  * \f$[0, 1)\f$, i.e. a value in \f$[1/2, 1]\f$ biased toward 1.
  *
+ * The 53-bit uniform \f$u\f$ comes from /dev/urandom (not from rand(),
+ * which is unseeded and shares libc state across threads). If the
+ * entropy source is unavailable, a fixed fallback of 0.75 is returned —
+ * still a valid relative size for the algorithm's recursion.
+ *
  * Complexity:
  *   - Time: \f$O(1)\f$
  *   - Auxiliary memory: \f$O(1)\f$
  *   - Output memory: \f$O(1)\f$
  *
- * @return The relative size, a value in \f$[1/2, 1]\f$.
+ * @return The relative size, a value in \f$[1/2, 1)\f$.
  */
 double rz_gen_rel_size();
 
@@ -280,10 +319,15 @@ rabin_err_t rz_provable_prime_inner(rz_t* p, u64 k);
  *   - Output memory: \f$O(count)\f$ printed entries
  *
  * @param[in] count Number of Proth primes to generate.
- * @param[in]     k Exponent of the power of two.
+ * @param[in]     k Exponent of the power of two; must satisfy
+ * \f$1 \le k < 64\f$.
  * @param[in]     c Starting value for the odd multiplier \f$c\f$.
- * @return RABIN_SUCCESS on success, or RABIN_ERR_INVALID_ARG,
- * RABIN_ERR_OVERFLOW, or RABIN_ERR_OUT_OF_MEMORY.
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_INVALID_ARG (k out of
+ * range, or the library constants are uninitialized), RABIN_ERR_OVERFLOW
+ * (the 64-bit search space is exhausted), or RABIN_ERR_OUT_OF_MEMORY.
+ *
+ * @pre rz_init_constants() has been called (the search works with the
+ *      RZ_TWO / RZ_ONE globals).
  *
  * @par Algorithm Reference:
  * F. Proth, "Sur une Question de Theorie des Nombres," Journal de
@@ -308,8 +352,12 @@ rabin_err_t rz_gen_proth_primes(u64 count, u64 k, u64 c);
  *   - Output memory: \f$O(count)\f$ printed entries
  *
  * @param[in] count Number of primes to generate.
- * @return RABIN_SUCCESS on success, or RABIN_ERR_INVALID_ARG,
- * RABIN_ERR_OVERFLOW, or RABIN_ERR_OUT_OF_MEMORY.
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_INVALID_ARG (count is
+ * zero, or the library constants are uninitialized), RABIN_ERR_OVERFLOW,
+ * or RABIN_ERR_OUT_OF_MEMORY.
+ *
+ * @pre rz_init_constants() has been called (the search works with the
+ *      RZ_TWO global).
  *
  * @par Algorithm Reference:
  * D. W. Baillie and P. S. W. Williams, "A Composite Number Passing the
@@ -341,7 +389,8 @@ rabin_err_t rns_gen_primes(u64 count);
  * @param[in] n Target prime size in bits.
  * @param[in] B Word size in bits used per candidate (e.g. 64).
  *
- * @return The heuristic sieve length \f$s\f$.
+ * @return The heuristic sieve length \f$s\f$, or 0 for degenerate inputs
+ * (\f$n = 0\f$ or \f$B = 0\f$).
  *
  * @par Algorithm Reference:
  * U. Maurer, "Fast Prime, Elliptic-Curve and Other Primitive Root

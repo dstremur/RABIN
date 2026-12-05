@@ -280,6 +280,50 @@ static void benchmark_modexp(int bits, double target_sec, gmp_randstate_t state)
 // Time budget scales down with size: the largest sizes need only 1-2
 // iterations to be representative, and this keeps the total run time of
 // the extended size list reasonable.
+// =============================================================================
+// PART 1b: invalid arguments (negative exponents and NULL pointers)
+// =============================================================================
+
+static void run_invalid_args()
+{
+  printf("\n--- rz_mod_exp: invalid arguments ---\n");
+
+  rz_t a, e, m, r;
+  rz_init_multi(&a, &e, &m, &r, NULL);
+  rz_init_val(&a, "3");
+  rz_init_val(&m, "7");
+
+  /* A negative exponent is out of domain on both paths (even moduli take
+   * the slow path, odd moduli the Montgomery path); both must reject
+   * with RABIN_ERR_INVALID_ARG rather than loop or return junk. */
+  rz_init_val(&e, "-1");
+  rz_init_val(&m, "8"); /* even: slow path */
+  if (rz_mod_exp(&r, &a, &e, &m) != RABIN_ERR_INVALID_ARG) {
+    fprintf(stderr, "[FATAL ERROR] negative exponent (slow path) accepted\n");
+    exit(EXIT_FAILURE);
+  }
+
+  rz_init_val(&m, "18446744073709551557"); /* 2^64 - 59, odd: Montgomery */
+  rz_init_val(&a, "18446744073709551615");
+  if (rz_mod_exp(&r, &a, &e, &m) != RABIN_ERR_INVALID_ARG) {
+    fprintf(stderr,
+            "[FATAL ERROR] negative exponent (Montgomery path) accepted\n");
+    exit(EXIT_FAILURE);
+  }
+
+  /* NULL pointers. */
+  if (rz_mod_exp(NULL, &a, &e, &m) != RABIN_ERR_NULL_PTR ||
+      rz_mod_exp(&r, NULL, &e, &m) != RABIN_ERR_NULL_PTR ||
+      rz_mod_exp(&r, &a, NULL, &m) != RABIN_ERR_NULL_PTR ||
+      rz_mod_exp(&r, &a, &e, NULL) != RABIN_ERR_NULL_PTR) {
+    fprintf(stderr, "[FATAL ERROR] rz_mod_exp did not reject NULL\n");
+    exit(EXIT_FAILURE);
+  }
+
+  rz_clear_multi(&a, &e, &m, &r, NULL);
+  printf("all invalid-argument cases passed\n");
+}
+
 static double bench_budget(int bits)
 {
   if (bits <= 32768) return 1.0;
@@ -295,6 +339,7 @@ int main()
   srand((unsigned int)time(NULL));
 
   run_edge_cases();
+  run_invalid_args();
   run_random(state);
 
   print_table_header();

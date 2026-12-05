@@ -535,6 +535,76 @@ static void run_ntt_benchmark()
 // Time budget scales down with size: the largest sizes need only 1-2
 // iterations to be representative, and this keeps the total run time of
 // the extended size list reasonable.
+// =============================================================================
+// PART 1b: zero-sign invariant (the zero paths of rz_mul / rz_sqr must
+// normalize to +0 even when a malformed "-0" operand carries is_neg)
+// =============================================================================
+
+static void expect_plus_zero(const rz_t* r, const char* op)
+{
+  if (!rz_is_zero(r) || r->is_neg) {
+    char* s = rz_to_string(r);
+    fprintf(stderr, "[FATAL ERROR] %s: result is not +0 (got %s, is_neg=%d)\n",
+            op, s ? s : "(null)", (int)r->is_neg);
+    free(s);
+    exit(EXIT_FAILURE);
+  }
+}
+
+static void run_zero_sign_cases()
+{
+  printf("\n--- rz_mul / rz_sqr: zero never carries a sign ---\n");
+
+  rz_t a, b, r;
+  rz_init_multi(&a, &b, &r, NULL);
+
+  /* malformed "-0": a zero value with is_neg set by hand */
+  rz_set_u64(&a, 0);
+  a.is_neg = true;
+
+  /* (-5) via the string parser (canonical -5) */
+  rz_init_val(&b, "-5");
+
+  rz_mul(&r, &b, &a); /* (-5) * (-0) */
+  expect_plus_zero(&r, "rz_mul(-5, -0)");
+
+  rz_mul(&r, &a, &b); /* (-0) * (-5) */
+  expect_plus_zero(&r, "rz_mul(-0, -5)");
+
+  rz_mul(&r, &a, &a); /* (-0) * (-0) */
+  expect_plus_zero(&r, "rz_mul(-0, -0)");
+
+  rz_sqr(&r, &a); /* (-0)^2 */
+  expect_plus_zero(&r, "rz_sqr(-0)");
+
+  /* canonical zeros behave the same */
+  rz_set_u64(&b, 0);
+  rz_mul(&r, &b, &a); /* (-5) * 0 */
+  expect_plus_zero(&r, "rz_mul(-5, 0)");
+
+  rz_set_u64(&a, 0);
+  rz_sqr(&r, &a); /* 0^2 */
+  expect_plus_zero(&r, "rz_sqr(0)");
+
+  /* normalization must not over-fire: signed non-zero results keep
+   * their sign */
+  rz_init_val(&a, "-5");
+  rz_init_val(&b, "7");
+  rz_mul(&r, &a, &b);
+  {
+    char* s = rz_to_string(&r);
+    if (s == NULL || strcmp(s, "-35") != 0 || !r.is_neg) {
+      fprintf(stderr, "[FATAL ERROR] rz_mul(-5, 7) = %s, expected -35\n",
+              s ? s : "(null)");
+      exit(EXIT_FAILURE);
+    }
+    free(s);
+  }
+
+  rz_clear_multi(&a, &b, &r, NULL);
+  printf("all zero-sign cases passed\n");
+}
+
 static double bench_budget(int bits)
 {
   if (bits <= 32768) return 1.0;
@@ -552,6 +622,7 @@ int main()
   srand((unsigned int)time(NULL));
 
   run_edge_cases();
+  run_zero_sign_cases();
   run_random(state);
 
   print_table_header();

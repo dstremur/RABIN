@@ -140,6 +140,11 @@ rabin_err_t rz_mod_exp_slow(rz_t* r, const rz_t* a, const rz_t* b,
   if (r == NULL || a == NULL || b == NULL || m == NULL)
     return RABIN_ERR_NULL_PTR;
 
+  // Negative exponents have no integer result here; the Montgomery path
+  // rejects them too (rz_mont_exp), so refuse instead of silently
+  // computing a^|b| the way the old right-to-left loop did.
+  if (b->is_neg) return RABIN_ERR_INVALID_ARG;
+
   // Degenerate modulus: the only residue mod 1 is 0 (matches mpz_powm,
   // which also maps 0^0 mod 1 to 0).
   if (rz_is_eq_i64(m, 1)) return rz_set_u64(r, 0);

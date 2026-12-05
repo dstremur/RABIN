@@ -244,7 +244,8 @@ u64 u64_mul_goldilocks(u64 a, u64 b);
  *   ctx->p_inv    = \f$-p^{-1} \bmod 2^{64}\f$
  *   ctx->r2_mod_p = \f$R^2 \bmod p\f$, with \f$R = 2^{64}\f$
  *
- * Precondition: \f$p\f$ is odd (in practice, prime).
+ * Precondition: \f$p\f$ is odd (in practice, prime). The computation is
+ * exact for every odd \f$p\f$, including \f$p \ge 2^{63}\f$.
  *
  * Complexity:
  *   - Time: \f$O(1)\f$
@@ -273,6 +274,12 @@ void u64_mont_init(u64_mont_ctx_t* ctx, u64 p);
  * \f$T + m \cdot p\f$ is divisible by \f$2^{64}\f$, shifting right by 64 bits,
  * and applying one final conditional subtraction of \f$p\f$.
  *
+ * For \f$p \ge 2^{63}\f$ the sum \f$T + m \cdot p\f$ can reach
+ * \f$2p \cdot 2^{64} > 2^{128}\f$; the implementation tracks the full
+ * 129-bit value in two 64-bit halves, so REDC is exact for every odd
+ * \f$p\f$. Moduli below \f$2^{63}\f$ take the classical single-addition
+ * fast path.
+ *
  * Complexity:
  *   - Time: \f$O(1)\f$
  *   - Auxiliary memory: \f$O(1)\f$
@@ -281,7 +288,7 @@ void u64_mont_init(u64_mont_ctx_t* ctx, u64 p);
  * @param[in] T   Value to reduce (128-bit, \f$0 \le T < p \cdot 2^{64}\f$).
  * @param[in] ctx Montgomery context.
  *
- * @return \f$T \cdot R^{-1} \bmod p\f$.
+ * @return \f$T \cdot R^{-1} \bmod p\f$, in \f$[0, p)\f$ for canonical T.
  */
 u64 u64_mont_redc(unsigned __int128 T, const u64_mont_ctx_t* ctx);
 

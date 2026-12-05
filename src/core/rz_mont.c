@@ -128,8 +128,11 @@ rabin_err_t rz_mont_redc(rz_t* r, rz_t* t, const rz_mont_ctx* ctx)
   rabin_err_t err = rz_alloc(r, res_size);
   if (err != RABIN_SUCCESS) return err;
 
-  // Copy size + 1 limbs from the upper half of the buffer
-  memcpy(r->limbs, &t_limbs[size], res_size * sizeof(u64));
+  // Copy size + 1 limbs from the upper half of the buffer. Re-read
+  // t->limbs and use memmove: r may alias t, in which case rz_alloc()
+  // above may have moved the shared buffer and the source/destination
+  // ranges overlap.
+  memmove(r->limbs, &t->limbs[size], res_size * sizeof(u64));
   r->size = res_size;
 
   // Trim leading zeros so rz_cmp works accurately

@@ -430,6 +430,84 @@ static void run_internal_comparison()
 // Time budget scales down with size: the largest sizes need only 1-2
 // iterations to be representative, and this keeps the total run time of
 // the extended size list reasonable.
+// =============================================================================
+// PART 1b: rz_gcd_binary — signs, zeros, aliasing (regression for the
+// magnitude conversion: the old signed compare made mixed-sign pairs
+// cycle forever, e.g. gcd(-12, 18) hung)
+// =============================================================================
+
+static void run_gcd_binary_cases()
+{
+  printf("\n--- rz_gcd_binary: signs / zeros / aliasing ---\n");
+
+  static const struct {
+    const char* a;
+    const char* b;
+  } cases[] = {
+      {"1071", "462"},
+      {"-1071", "462"},
+      {"1071", "-462"},
+      {"-1071", "-462"},
+      {"-12", "18"},
+      {"12", "-18"},
+      {"-12", "-18"},
+      {"0", "5"},
+      {"0", "-5"},
+      {"7", "0"},
+      {"-7", "0"},
+      {"0", "0"},
+      {"-1", "1"},
+      {"1", "-1"},
+      {"-1", "-1"},
+      {"18446744073709551616", "-9223372036854775808"},
+      {"-18446744073709551616", "9223372036854775808"},
+      {"-107011735028014877650776236975863908754",
+       "66208420403979399419517229710735292609"},
+      {"107011735028014877650776236975863908754",
+       "-66208420403979399419517229710735292609"},
+  };
+
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    rz_t a, b, d;
+    mpz_t za, zb, zd;
+    char detail[256];
+
+    rz_init_multi(&a, &b, &d, NULL);
+    mpz_inits(za, zb, zd, NULL);
+    rz_init_val(&a, cases[i].a);
+    rz_init_val(&b, cases[i].b);
+    mpz_set_str(za, cases[i].a, 10);
+    mpz_set_str(zb, cases[i].b, 10);
+    mpz_gcd(zd, za, zb); /* GMP: non-negative gcd of magnitudes */
+
+    snprintf(detail, sizeof(detail), "rz_gcd_binary a=%s b=%s", cases[i].a,
+             cases[i].b);
+
+    /* non-aliased: must match GMP and never carry a sign */
+    rz_gcd_binary(&d, &a, &b);
+    assert_match(detail, cases[i].a, cases[i].b, &d, zd);
+    if (d.is_neg) {
+      fprintf(stderr, "[FATAL ERROR] %s: result carries a sign\n", detail);
+      exit(EXIT_FAILURE);
+    }
+
+    /* aliasing: d == a and d == b (operands are copied internally) */
+    rz_init_val(&a, cases[i].a);
+    rz_gcd_binary(&a, &a, &b);
+    assert_match("rz_gcd_binary (d==a)", cases[i].a, cases[i].b, &a, zd);
+
+    rz_init_val(&a, cases[i].a);
+    rz_init_val(&b, cases[i].b);
+    rz_gcd_binary(&b, &a, &b);
+    assert_match("rz_gcd_binary (d==b)", cases[i].a, cases[i].b, &b, zd);
+
+    rz_clear_multi(&a, &b, &d, NULL);
+    mpz_clears(za, zb, zd, NULL);
+  }
+
+  printf("all rz_gcd_binary cases passed\n");
+}
+
 static double bench_budget(int bits)
 {
   if (bits <= 32768) return 1.0;
@@ -447,6 +525,7 @@ int main()
   srand((unsigned int)time(NULL));
 
   run_edge_cases();
+  run_gcd_binary_cases();
   run_random(state);
   run_lehmer_stress();
 

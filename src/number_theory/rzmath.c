@@ -358,6 +358,12 @@ rabin_err_t rz_gcd_binary(rz_t* d, const rz_t* a, const rz_t* b)
   if (err != RABIN_SUCCESS) goto cleanup;
   TRY(rz_copy(&b_work, b));
 
+  // Cohen's binary GCD assumes non-negative inputs; run it on magnitudes
+  // (gcd(a, b) == gcd(|a|, |b|)). The old signed compare in the loop
+  // made mixed-sign pairs cycle forever (e.g. gcd(-12, 18) hung).
+  a_work.is_neg = false;
+  b_work.is_neg = false;
+
   // 1 [Reduce size]
   if (rz_cmp(&a_work, &b_work) == -1) {
     TRY(rz_swap(&a_work, &b_work));

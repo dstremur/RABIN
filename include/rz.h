@@ -24,6 +24,12 @@ typedef struct {
   rz_t r_square;  /* R^2 mod N   (R = 2^{64 * n.limbs})*/
   rz_t one_mont;  /* R   mod N   (representation of 1) */
   rz_t tmp;       // scratchpad
+  /*
+   * Threading: the scratchpad tmp is mutable shared state, so one
+   * rz_mont_ctx must not be used by two threads at once. Give each
+   * thread its own context (rz_mont_ctx_init() per thread); the contexts
+   * themselves are otherwise read-only after initialization.
+   */
 } rz_mont_ctx;
 
 extern rz_t RZ_ONE;
@@ -224,6 +230,9 @@ bool rz_is_one(const rz_t* a);
  * Digits are processed one at a time with a multiply-by-10-and-add
  * carry loop over the limbs.
  *
+ * A string containing no digits at all is a parse error, not zero. A
+ * zero result never carries a sign: "-0" parses to +0.
+ *
  * Complexity:
  *   - Time: \f$O(d \cdot n)\f$ where \f$n =\f$ the number of limbs, i.e.
  * \f$O(d^2 / 64)\f$
@@ -232,7 +241,8 @@ bool rz_is_one(const rz_t* a);
  *
  * @param[out] n   Bignum to set (previous contents are freed).
  * @param[in]  str Base-10 decimal string to parse (may start with '-').
- * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR /
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR for NULL
+ * arguments, RABIN_ERR_INVALID_ARG if str contains no digits, or
  * RABIN_ERR_OUT_OF_MEMORY.
  */
 rabin_err_t rz_init_val(rz_t* n, const char* str);
@@ -513,6 +523,10 @@ rabin_err_t rz_set_bit(rz_t* a, int i);
  *
  * Bit 0 is the least significant bit. Bits beyond the current size
  * are already 0 and are left untouched.
+ *
+ * The result is re-normalized afterwards: clearing the most significant
+ * set bit shrinks the limb count (so rz_bit_length() stays exact), and
+ * a fully cleared value becomes zero without a sign.
  *
  * Complexity:
  *   - Time: \f$O(1)\f$
@@ -1016,8 +1030,11 @@ rabin_err_t rz_divmod(rz_t* q, rz_t* r, const rz_t* a, const rz_t* b);
  * then \f$q = (a \cdot x) \gg P\f$, followed by a rare off-by-one fix-up using
  * the remainder \f$r = a - q \cdot d\f$.
  *
- * If \f$d\f$ is zero, \f$q\f$ is left unchanged. If \f$|a| < |d|\f$, \f$q\f$ is
- * set to 0.
+ * Works for any signs of \f$a\f$ and \f$d\f$: the quotient is truncated
+ * toward zero (like C integer division), the remainder satisfies
+ * \f$r = a - q \cdot d\f$ with \f$|r| < |d|\f$, and if \f$|a| < |d|\f$ then
+ * \f$q = 0\f$. If \f$d\f$ is zero, RABIN_ERR_DIV_BY_ZERO is returned and
+ * \f$q\f$ is left unchanged.
  *
  * Complexity:
  *   - Time: \f$O(n^2)\f$ - \f$O(\log m)\f$ Newton iterations of n-limb
@@ -1025,9 +1042,9 @@ rabin_err_t rz_divmod(rz_t* q, rz_t* r, const rz_t* a, const rz_t* b);
  *   - Auxiliary memory: \f$O(n)\f$ limbs for temporaries
  *   - Output memory: \f$O(n)\f$ limbs
  *
- * @param[out] q Quotient \f$a / d\f$.
- * @param[in]  a Dividend.
- * @param[in]  d Divisor.
+ * @param[out] q Quotient \f$a / d\f$, truncated toward zero.
+ * @param[in]  a Dividend (any sign).
+ * @param[in]  d Divisor (any sign, must be nonzero).
  * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
  * RABIN_ERR_DIV_BY_ZERO, or RABIN_ERR_OUT_OF_MEMORY.
  */
@@ -1291,9 +1308,10 @@ rabin_err_t rz_mont_exp(rz_t* r_bar, const rz_t* a_bar, const rz_t* d,
  *
  * @param[out] r Result of \f$a^b \bmod m\f$.
  * @param[in]  a Base.
- * @param[in]  b Exponent.
+ * @param[in]  b Exponent; must be non-negative.
  * @param[in]  m Modulus.
- * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR /
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR for NULL pointers,
+ * RABIN_ERR_INVALID_ARG for a negative exponent, or
  * RABIN_ERR_OUT_OF_MEMORY.
  */
 rabin_err_t rz_mod_exp_slow(rz_t* r, const rz_t* a, const rz_t* b,
@@ -1313,6 +1331,9 @@ rabin_err_t rz_mod_exp_slow(rz_t* r, const rz_t* a, const rz_t* b,
  * rz_mod_exp_slow(), since Montgomery reduction requires an odd
  * modulus.
  *
+ * Negative exponents have no integer result here and are rejected by
+ * both paths with RABIN_ERR_INVALID_ARG.
+ *
  * Complexity:
  *   - Time: \f$O(e \cdot n^2)\f$ - \f$O(e)\f$ Montgomery multiplications (or
  * plain multiply+divide pairs for even \f$m\f$)
@@ -1321,9 +1342,11 @@ rabin_err_t rz_mod_exp_slow(rz_t* r, const rz_t* a, const rz_t* b,
  *
  * @param[out] r Result of \f$a^b \bmod m\f$.
  * @param[in]  a Base.
- * @param[in]  b Exponent.
+ * @param[in]  b Exponent; must be non-negative.
  * @param[in]  m Modulus.
- * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR for NULL pointers,
+ * RABIN_ERR_INVALID_ARG for a negative exponent, or
+ * RABIN_ERR_OUT_OF_MEMORY.
  */
 rabin_err_t rz_mod_exp(rz_t* r, const rz_t* a, const rz_t* b, const rz_t* m);
 
@@ -1472,6 +1495,10 @@ rabin_err_t rz_rshift(rz_t* r, const rz_t* a, int shift);
  * the least significant position and the carry propagates upward; if
  * the top bit overflows, a new limb is appended. The sign is
  * preserved.
+ *
+ * @warning The operation is on the magnitude: for negative \f$r\f$ it
+ * computes \f$\mathrm{sign}(r) \cdot (2 \cdot |r| + bit)\f$, which equals
+ * \f$2r + bit\f$ only for \f$r \ge 0\f$ or \f$bit = 0\f$.
  *
  * Complexity:
  *   - Time: \f$O(n)\f$
@@ -1666,7 +1693,7 @@ rabin_err_t rz_mont_ctx_clear(rz_mont_ctx* ctx);
  * \f$n\f$ to bring \f$r\f$ into \f$[0, n)\f$.
  *
  * \f$t\f$ is destroyed (overwritten) and must have at least \f$2 \cdot n_l +
- * 1\f$ limbs of capacity.
+ * 1\f$ limbs of capacity. \f$r\f$ may alias \f$t\f$.
  *
  * Complexity:
  *   - Time: \f$O(n_l^2)\f$ for the reduction loop, plus \f$O(n_l)\f$ for the
@@ -1674,7 +1701,8 @@ rabin_err_t rz_mont_ctx_clear(rz_mont_ctx* ctx);
  *   - Auxiliary memory: \f$O(1)\f$
  *   - Output memory: \f$O(n_l)\f$ limbs
  *
- * @param[out]    r   Result \f$t \cdot R^{-1} \bmod n\f$, in \f$[0, n)\f$.
+ * @param[out]    r   Result \f$t \cdot R^{-1} \bmod n\f$, in \f$[0, n)\f$;
+ * may alias \f$t\f$.
  * @param[in,out] t   Value to reduce (destroyed; needs \f$2 \cdot n_l + 1\f$
  * limbs).
  * @param[in]     ctx Initialized Montgomery context.
@@ -1830,13 +1858,16 @@ bool rz_is_square(rz_t* q, const rz_t* a);
  * \f$\gcd(a^i - a, n)\f$ for increasing \f$i\f$, accepting a candidate that
  * passes the BPSW test (rz_bpsw()) and divides \f$n\f$ down to \f$1\f$.
  *
+ * The search is capped at 10000 trials: a composite for which no
+ * BPSW-verified prime divisor shows up within that many trials fails
+ * closed (false) instead of looping forever.
+ *
  * @param[out] p Receives the prime base (may be NULL).
  * @param[in]  n Value to test.
  *
  * @return true  If \f$n\f$ is a prime power.
- * @return false If \f$n\f$ is not a prime power or \p n is NULL.
- *
- * @pre n > 0.
+ * @return false If \f$n\f$ is not a prime power, \f$n \le 1\f$, or \p n is
+ * NULL.
  *
  * @par Algorithm Reference:
  * H. Cohen, "A Course in Computational Algebraic Number Theory,"

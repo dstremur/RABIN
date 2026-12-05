@@ -93,12 +93,15 @@ rabin_err_t rz_newton_div(rz_t* q, const rz_t* a, const rz_t* d)
 {
   if (q == NULL || a == NULL || d == NULL) return RABIN_ERR_NULL_PTR;
   if (rz_is_zero(d)) return RABIN_ERR_DIV_BY_ZERO;
-  if (rz_cmp(a, d) < 0) {
+  /* Magnitude comparison: signs are irrelevant for the |a| < |d| test.
+   * (The old signed rz_cmp here bailed out with q = 0 for every negative
+   * dividend, no matter how large its magnitude was.) */
+  if (rz_cmp_abs(a, d) < 0) {
     return rz_set_u64(q, 0);
   }
 
-  rz_t x, two_p, tmp, error, r;
-  rz_init_multi(&x, &two_p, &tmp, &error, &r, NULL);
+  rz_t x, two_p, tmp, error, r, one;
+  rz_init_multi(&x, &two_p, &tmp, &error, &r, &one, NULL);
 
   rabin_err_t err;
 
@@ -131,21 +134,38 @@ rabin_err_t rz_newton_div(rz_t* q, const rz_t* a, const rz_t* d)
     TRY(rz_add(&x, &x, &tmp));
   }
 
-  /* q = (a * x) >> P, then fix up the (rare) off-by-one */
+  /* q = (a * x) >> P, then fix up the (rare) off-by-one.
+   *
+   * The seed and every Newton iterate stay on the zero side of 2^P / d,
+   * so |q| never overshoots floor(|a| / |d|); at most one correction
+   * step is needed, in the direction that grows |q|:
+   *   sign(a) == sign(d)  ->  q > 0, r >= 0:  q++, r -= d
+   *   sign(a) != sign(d)  ->  q < 0, r <= 0:  q--, r += d
+   * Both are the same magnitude test |r| >= |d| (the old loop compared
+   * r >= d signed, which spun forever for negative divisors and never
+   * corrected negative dividends). */
   TRY(rz_mul(q, a, &x));
   TRY(rz_rshift(q, q, P));
 
   TRY(rz_mul(&tmp, q, d));
   TRY(rz_sub(&r, a, &tmp));
 
-  while (rz_cmp(&r, d) >= 0) {
-    TRY(rz_add_u64(q, q, 1));
-    TRY(rz_sub(&r, &r, d));
+  TRY(rz_set_u64(&one, 1));
+
+  const bool q_up = (a->is_neg == d->is_neg);
+  while (rz_cmp_abs(&r, d) >= 0) {
+    if (q_up) {
+      TRY(rz_add_u64(q, q, 1));
+      TRY(rz_sub(&r, &r, d));
+    } else {
+      TRY(rz_sub(q, q, &one));
+      TRY(rz_add(&r, &r, d));
+    }
   }
 
   err = RABIN_SUCCESS;
 cleanup:
-  rz_clear_multi(&x, &tmp, &two_p, &r, &error, NULL);
+  rz_clear_multi(&x, &tmp, &two_p, &r, &error, &one, NULL);
   return err;
 }
 

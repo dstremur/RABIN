@@ -59,6 +59,16 @@ rabin_err_t rns_ctx_init(rns_ctx_t* ctx, const u64* primes, u64 count)
   if (ctx == NULL || primes == NULL) return RABIN_ERR_NULL_PTR;
   if (count == 0) return RABIN_ERR_INVALID_ARG;
 
+  // Every modulus must be an odd prime >= 3. Even or unit moduli break
+  // the CRT/Garner weights silently (the inverse check below only catches
+  // repeated primes indirectly), and the per-prime Montgomery contexts
+  // require odd moduli. Primality itself is the caller's contract.
+  for (u64 i = 0; i < count; i++) {
+    if (primes[i] < 3 || (primes[i] & 1) == 0) {
+      return RABIN_ERR_INVALID_ARG;
+    }
+  }
+
   // zero the context so rns_ctx_clear() on the failure path never touches
   // uninitialized storage
   *ctx = (rns_ctx_t){0};
@@ -68,20 +78,26 @@ rabin_err_t rns_ctx_init(rns_ctx_t* ctx, const u64* primes, u64 count)
     return RABIN_ERR_OVERFLOW;
   }
 
-  ctx->primes = malloc(sizeof(u64) * count);
-  // zero-initialised so a failing init below can still be cleared safely
-  ctx->crt_weights = calloc(count, sizeof(rz_t));
-  if (ctx->primes == NULL || ctx->crt_weights == NULL)
-    return RABIN_ERR_OUT_OF_MEMORY;
-  memcpy(ctx->primes, primes, sizeof(u64) * count);
-  ctx->count = count;
-
+  // Initialize the working values BEFORE any allocation so every failure
+  // path can funnel through cleanup without leaking or touching junk.
   rz_t tmp, prev;
   rz_init_multi(&tmp, &prev, NULL);
   rz_t M_div_tmp, inv_bn;
   rz_init_multi(&M_div_tmp, &inv_bn, NULL);
+  rabin_err_t err = RABIN_SUCCESS;
+
+  ctx->primes = malloc(sizeof(u64) * count);
+  // zero-initialised so a failing init below can still be cleared safely
+  ctx->crt_weights = calloc(count, sizeof(rz_t));
+  if (ctx->primes == NULL || ctx->crt_weights == NULL) {
+    err = RABIN_ERR_OUT_OF_MEMORY;
+    goto cleanup;
+  }
+  memcpy(ctx->primes, primes, sizeof(u64) * count);
+  ctx->count = count;
+
   rz_init(&ctx->prod);
-  rabin_err_t err = rz_set_u64(&ctx->prod, 1);
+  err = rz_set_u64(&ctx->prod, 1);
   if (err != RABIN_SUCCESS) goto cleanup;
 
   // calculate product M = p_0 * ... * p_{c-1}
@@ -190,10 +206,20 @@ rabin_err_t rns_import(rns_num_t* r, const rz_t* a, rns_ctx_t* ctx)
 {
   if (r == NULL || a == NULL || ctx == NULL) return RABIN_ERR_NULL_PTR;
 
+  if (ctx->count > SIZE_MAX / sizeof(u64)) return RABIN_ERR_OVERFLOW;
+
   if (r->residues == NULL) {
-    if (ctx->count > SIZE_MAX / sizeof(u64)) return RABIN_ERR_OVERFLOW;
     r->residues = malloc(sizeof(u64) * ctx->count);
     if (r->residues == NULL) return RABIN_ERR_OUT_OF_MEMORY;
+    r->capacity = ctx->count;
+  } else if (r->capacity < ctx->count) {
+    // Existing buffer too small for this context: importing ctx->count
+    // residues into it would be a heap overflow (the old code reused the
+    // buffer without checking its size).
+    u64* grown = realloc(r->residues, sizeof(u64) * ctx->count);
+    if (grown == NULL) return RABIN_ERR_OUT_OF_MEMORY;
+    r->residues = grown;
+    r->capacity = ctx->count;
   }
   r->size = ctx->count;
 
@@ -339,6 +365,7 @@ rabin_err_t rmat_det_rns(rz_t* det, const rmat_t* A, const rns_ctx_t* ctx)
   rns_num_t r;
   r.residues = residues;
   r.size = ctx->count;
+  r.capacity = ctx->count;
 
   // reconstruct x in [0, M - 1]
   TRY(rns_export(det, &r, ctx));

@@ -36,8 +36,12 @@ precompute barret reduction or montgomery
 */
 
 typedef struct {
-  u64* residues;
-  u64 size;
+  u64* residues;  ///< Residue vector; malloc'd by rns_import(), owned by
+                  ///< the caller afterwards (free() it).
+  u64 size;       ///< Number of valid residues (== ctx->count after import).
+  u64 capacity;   ///< Elements allocated for residues; rns_import() grows
+                  ///< the buffer when capacity < ctx->count. Must be set
+                  ///< whenever residues != NULL.
 } rns_num_t;
 
 /**
@@ -74,6 +78,12 @@ u64 rns_estimate_primes(const rz_t* a);
  * one Montgomery context per prime, and the Garner weights
  * \f$g_i = (p_0 \cdot \cdots \cdot p_{i - 1})^{-1} \bmod p_i\f$.
  *
+ * @pre Every \f$p_i\f$ must be an odd prime \f$\ge 3\f$; the function
+ *      rejects even or unit moduli with RABIN_ERR_INVALID_ARG, but
+ *      primality itself is the caller's contract (a composite modulus
+ *      yields silently wrong CRT/Garner weights). Repeated primes are
+ *      caught by the weight computation.
+ *
  * Complexity:
  *   - Time: \f$O(c^2 \cdot n)\f$ where \f$n =\f$ the size of \f$M\f$ in limbs
  * (rz_t multiplications and divisions by small primes)
@@ -82,7 +92,7 @@ u64 rns_estimate_primes(const rz_t* a);
  * for the primes and Garner weights, \f$O(c)\f$ mont_ctxs
  *
  * @param[out] ctx RNS context to initialize.
- * @param[in]  primes Array of primes.
+ * @param[in]  primes Array of primes (odd, \f$\ge 3\f$).
  * @param[in]  count  Number of primes.
  * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
  * RABIN_ERR_INVALID_ARG, RABIN_ERR_OVERFLOW, or RABIN_ERR_OUT_OF_MEMORY.
@@ -108,14 +118,18 @@ rabin_err_t rns_ctx_clear(rns_ctx_t* ctx);
  * Let \f$c =\f$ ctx->count.
  *
  * Allocates the residue array on first use, then reduces \f$a\f$ modulo
- * each prime.
+ * each prime. If \f$r\f$ already owns a residue array smaller than
+ * \f$c\f$ (r->capacity < c), it is grown first; an existing array with
+ * capacity \f$\ge c\f$ is reused as-is.
  *
  * Complexity:
  *   - Time: \f$O(c \cdot n)\f$ where \f$n =\f$ the size of \f$a\f$ in limbs
  *   - Auxiliary memory: \f$O(1)\f$
  *   - Output memory: \f$O(c)\f$ u64s
  *
- * @param[out] r   Result residue vector.
+ * @param[out] r   Result residue vector (residues/capacity owned by the
+ *                 caller afterwards; set r->residues = NULL and
+ *                 r->capacity = 0 to force a fresh allocation).
  * @param[in]  a   Bignum to convert.
  * @param[in]  ctx RNS context.
  * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR, RABIN_ERR_OVERFLOW,

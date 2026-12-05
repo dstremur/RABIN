@@ -127,6 +127,10 @@ rabin_err_t rz_lshift(rz_t* r, const rz_t* a, int shift)
   }
 
   rz_trim(r);
+
+  // A zero result never carries a sign (invariant): shifting a zero
+  // operand used to propagate the (possibly stale) sign of the source.
+  if (rz_is_zero(r)) r->is_neg = false;
   return RABIN_SUCCESS;
 }
 

@@ -248,6 +248,10 @@ rabin_err_t rz_lcm(rz_t* l, const rz_t* a, const rz_t* b);
  * initialized from \f$a\f$ before the iteration, \f$v\f$ is derived as
  * \f$v = (d - u \cdot a) / b\f$, and neither operand is modified.
  *
+ * @pre @p u, @p v, and @p d must not alias @p a or @p b: the cofactors
+ * are mutated during the iteration while @p a and @p b are still read
+ * (aliasing silently corrupts the Bézout coefficients).
+ *
  * Complexity:
  *   - Time: \f$O(\log \min(a, b))\f$ modulo operations, see rz_gcd()
  *   - Auxiliary memory: \f$O(\max(a, b))\f$ limbs
@@ -277,6 +281,10 @@ rabin_err_t rz_gcd_extended(rz_t* u, rz_t* v, rz_t* d, const rz_t* a,
  *
  * Computes \f$u \cdot a + v \cdot b = d = \gcd(a, b) \ge 0\f$ (GMP
  * convention); operand signs are honoured in \f$u\f$ and \f$v\f$.
+ *
+ * @pre @p u, @p v, and @p d must not alias @p a or @p b: the cofactors
+ * are mutated during the iteration while @p a and @p b are still read
+ * (aliasing silently corrupts the Bézout coefficients).
  *
  * Complexity:
  *   - Time: \f$O(\log \min(a, b))\f$ multi-precision steps, see rz_gcd()

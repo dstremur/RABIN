@@ -66,3 +66,20 @@ jobs:
            sudo apt-get install -y nasm
     - name: make test-san (ASan + UBSan, quick suite)
       run: make test-san
+
+  # Deep run for the scheduled (cron) trigger only: the complete suite plus
+  # the valgrind set, per the project's definition of done. The daily cron
+  # also runs the quick jobs above; this job is the expensive addition.
+  nightly:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install dependencies
+      run: |
+           sudo apt-get update
+           sudo apt-get install -y nasm libgmp-dev libflint-dev valgrind openssl
+    - name: make test_complete
+      run: make test_complete
+    - name: make test-valgrind
+      run: make test-valgrind

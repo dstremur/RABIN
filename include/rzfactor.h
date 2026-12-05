@@ -109,25 +109,28 @@ bool rz_pollard_rho_inner(rz_t* f, const rz_t* n);
 bool rz_pollard_rho(rz_t* f, const rz_t* n);
 
 /**
- * @brief Completely factorize \f$n\f$, appending the factors to the vector
- * \f$v\f$.
+ * @brief Prime factorization of \f$n\f$ with multiplicity, appended to the
+ * vector \f$v\f$.
  *
  * Let \f$n =\f$ n->size, measured in 64-bit limbs.
  *
+ * The product of the appended factors equals \f$n\f$; each prime appears
+ * once per occurrence in the factorization (e.g. \f$12 \to [2, 2, 3]\f$,
+ * \f$98 \to [2, 7, 7]\f$). Factors are appended in no particular order.
+ *
  * Strategy, applied recursively:
  *
- *   1. stop at \f$0\f$ or \f$1\f$,
+ *   1. stop at \f$1\f$ (the empty product),
  *   2. append \f$2\f$ or \f$3\f$ directly,
  *   3. append \f$n\f$ if BPSW says it is prime,
- *   4. peel off all factors of \f$2\f$,
+ *   4. peel off every factor of \f$2\f$, one entry per factor,
  *   5. trial division up to 50000 (peel off all powers of the factor),
  *   6. Pollard's rho (up to 16 attempts), then Pollard \f$p - 1\f$,
- *   7. if the found factor \f$f\f$ is prime (trial division up to 10000),
- *      peel off all powers of \f$f\f$ and recurse on the cofactor; otherwise
- *      recurse on both \f$f\f$ and the cofactor.
+ *   7. verify the found factor \f$f\f$ with BPSW: if prime, peel off all
+ *      powers of \f$f\f$ and recurse on the cofactor; otherwise recurse on
+ *      both \f$f\f$ and the cofactor.
  *
- * \f$n\f$ is modified (it is a working copy); \f$v\f$ receives the factors in
- * no particular order, with consecutive duplicates suppressed.
+ * \f$n\f$ is not modified.
  *
  * Complexity:
  *   - Time: subexponential in practice; dominated by the Pollard rho /
@@ -135,17 +138,19 @@ bool rz_pollard_rho(rz_t* f, const rz_t* n);
  *   - Auxiliary memory: \f$O(n)\f$ limbs for temporaries
  *   - Output memory: \f$O(n)\f$ limbs for the factor list
  *
- * @param[out]    v Vector receiving the factors.
- * @param[in,out] n Number to factorize (modified in place).
- * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
- * RABIN_ERR_INVALID_ARG, or RABIN_ERR_OUT_OF_MEMORY.
+ * @param[out] v Vector receiving the factors.
+ * @param[in]  n Number to factorize; must be positive.
+ * @return RABIN_SUCCESS on success (including \f$n = 1\f$, which appends
+ * nothing), RABIN_ERR_NULL_PTR for NULL pointers, RABIN_ERR_INVALID_ARG
+ * for \f$n \le 0\f$ or when the factorization heuristics fail to split a
+ * composite, or RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
  * M. A. Pollard, "A Monte Carlo Factoring Method," Mathematical
  * Computation, vol. 32, no. 140, 1978.
  * @see rz_pollard_rho(), rz_pollard_p_minus_one()
  */
-rabin_err_t rz_factorize(rvec_t* v, rz_t* n);
+rabin_err_t rz_factorize(rvec_t* v, const rz_t* n);
 
 /**
  * @brief One stage of Pollard's \f$p - 1\f$ method.

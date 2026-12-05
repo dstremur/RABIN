@@ -86,6 +86,10 @@ rabin_err_t rmat_det_bareiss(rz_t* det, const rmat_t* A)
 
   int sign = 1;
   bool det_zero = false;
+  // Errors cannot propagate out of an OpenMP region via return values, so
+  // the first failure is captured here and checked after the region; an
+  // unchecked OOM inside would silently yield a wrong determinant.
+  rabin_err_t omp_err = RABIN_SUCCESS;
 
 #pragma omp parallel
   {
@@ -130,23 +134,44 @@ rabin_err_t rmat_det_bareiss(rz_t* det, const rmat_t* A)
 #pragma omp for collapse(2) schedule(dynamic)
       for (u64 i = k + 1; i < n; i++) {
         for (u64 j = k + 1; j < n; j++) {
-          rz_mul(&prod1, RMAT_GET(&T, k, k), RMAT_GET(&T, i, j));
-          rz_mul(&prod2, RMAT_GET(&T, i, k), RMAT_GET(&T, k, j));
-          rz_sub(&diff, &prod1, &prod2);
+          rabin_err_t e =
+              rz_mul(&prod1, RMAT_GET(&T, k, k), RMAT_GET(&T, i, j));
+          if (e == RABIN_SUCCESS)
+            e = rz_mul(&prod2, RMAT_GET(&T, i, k), RMAT_GET(&T, k, j));
+          if (e == RABIN_SUCCESS) e = rz_sub(&diff, &prod1, &prod2);
 
           // Exact division guaranteed by Bareiss property
-          rz_div_exact(RMAT_GET(&T, i, j), &diff, &p0);
+          if (e == RABIN_SUCCESS)
+            e = rz_div_exact(RMAT_GET(&T, i, j), &diff, &p0);
+
+          if (e != RABIN_SUCCESS) {
+#pragma omp critical
+            {
+              if (omp_err == RABIN_SUCCESS) omp_err = e;
+            }
+          }
         }
       }
 
       // 3. Update division factor p0 for step k+1
 #pragma omp single
       {
-        rz_copy(&p0, RMAT_GET(&T, k, k));
+        rabin_err_t e = rz_copy(&p0, RMAT_GET(&T, k, k));
+        if (e != RABIN_SUCCESS) {
+#pragma omp critical
+          {
+            if (omp_err == RABIN_SUCCESS) omp_err = e;
+          }
+        }
       }  // Implicit barrier ensures p0 is updated before step k+1 starts
     }
 
     rz_clear_multi(&prod1, &prod2, &diff, NULL);
+  }
+
+  if (omp_err != RABIN_SUCCESS) {
+    err = omp_err;
+    goto cleanup;
   }
 
   // Set final result

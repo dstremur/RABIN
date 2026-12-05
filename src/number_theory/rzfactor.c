@@ -132,51 +132,21 @@ bool rz_pollard_rho(rz_t* f, const rz_t* n)
   return false;
 }
 
-/**
- * @brief Append f to the factor vector unless it equals the last factor
- * already stored.
- *
- * Keeps consecutive factors distinct so repeated factors are recorded
- * once per run; the comparison is a deep value comparison (rz_cmp),
- * never a raw struct comparison.
- *
- * Complexity:
- *   Time: O(n) where n is the size of f in limbs
- *   Auxiliary memory: O(1)
- *   Output memory: O(n) limbs appended
- *
- * @param[in,out] v Factor vector to append to.
- * @param[in]     f Factor to append.
- */
-static rabin_err_t rvec_append_distinct(rvec_t* v, const rz_t* f)
-{
-  // 1. Compare values deeply using rz_cmp (never compare raw struct memory
-  // blocks)
-  if (v->size > 0) {
-    if (rz_cmp(&v->data[v->size - 1], f) == 0) {
-      return RABIN_SUCCESS;  // Element matches the last factor found, exit
-                             // out to stay distinct
-    }
-  }
-
-  // 2. Hand off to rvec_append(), which performs its own rz_copy
-  return rvec_append(v, f);
-}
-
-rabin_err_t rz_factorize(rvec_t* v, rz_t* n)
+rabin_err_t rz_factorize(rvec_t* v, const rz_t* n)
 {
   if (v == NULL || n == NULL) return RABIN_ERR_NULL_PTR;
 
-  if (rz_cmp(n, &RZ_ONE) == 0 || rz_is_zero(n) || n->is_neg) {
-    return RABIN_SUCCESS;
-  }
+  // Contract: prime factorization WITH multiplicity of n > 0.
+  // 1 is the empty product; everything else must be positive.
+  if (n->is_neg || rz_is_zero(n)) return RABIN_ERR_INVALID_ARG;
+  if (rz_is_eq_i64(n, 1)) return RABIN_SUCCESS;
 
   if (rz_is_eq_i64(n, 2) || rz_is_eq_i64(n, 3)) {
-    return rvec_append_distinct(v, n);
+    return rvec_append(v, n);
   }
 
   if (rz_bpsw(n)) {
-    return rvec_append_distinct(v, n);
+    return rvec_append(v, n);
   }
 
   rz_t tmp, f, n1, rem;
@@ -184,14 +154,14 @@ rabin_err_t rz_factorize(rvec_t* v, rz_t* n)
   rabin_err_t err = rz_copy(&tmp, n);
   if (err != RABIN_SUCCESS) goto cleanup;
 
-  // even case
+  // even case: peel off every factor of 2, one vector entry per factor
   if (rz_is_even(&tmp)) {
     TRY(rz_set_u64(&f, 2));
-    TRY(rvec_append_distinct(v, &f));
 
-    while (rz_is_even(&tmp)) {
+    do {
       TRY(rz_div(&tmp, &tmp, &f));
-    }
+      TRY(rvec_append(v, &f));
+    } while (rz_is_even(&tmp));
 
     err = rz_factorize(v, &tmp);
     goto cleanup;
@@ -199,12 +169,21 @@ rabin_err_t rz_factorize(rvec_t* v, rz_t* n)
 
   // first rz_trialdiv
   if (!rz_trialdiv_factor(&f, &tmp, 50000)) {
-    TRY(rvec_append_distinct(v, &f));
+    // rz_trialdiv_factor() returns false both when it found a factor and
+    // on allocation failure; a zero f means the latter (fail closed).
+    if (rz_is_zero(&f)) {
+      err = RABIN_ERR_OUT_OF_MEMORY;
+      goto cleanup;
+    }
 
-    TRY(rz_div(&tmp, &tmp, &f));
+    // peel off every power of f, one vector entry per power: divide
+    // only while f still divides tmp (the remainder must be checked
+    // BEFORE dividing — checking after would keep dividing a tmp that
+    // is no longer a multiple of f down to zero)
     TRY(rz_mod(&rem, &tmp, &f));
     while (rz_is_zero(&rem)) {
       TRY(rz_div(&tmp, &tmp, &f));
+      TRY(rvec_append(v, &f));
       TRY(rz_mod(&rem, &tmp, &f));
     }
 
@@ -234,26 +213,27 @@ rabin_err_t rz_factorize(rvec_t* v, rz_t* n)
     goto cleanup;
   }
 
-  // rz_println(&f);
-
-  if (rz_trialdiv(&f, 10000) && (!rz_is_zero(&f))) {
-    TRY(rvec_append_distinct(v, &f));
-
-    TRY(rz_div(&tmp, &tmp, &f));
-    TRY(rz_mod(&rem, &tmp, &f));
-    while (rz_is_zero(&rem)) {
-      TRY(rz_div(&tmp, &tmp, &f));
-      TRY(rz_mod(&rem, &tmp, &f));
-    }
-
-    err = rz_factorize(v, &tmp);
-    goto cleanup;
-  } else {
+  // f is a nontrivial split (1 < f < tmp). Verify primality with BPSW
+  // before treating it as a leaf: the old code appended it after a weak
+  // trial-division check, which could emit a composite with all factors
+  // above the trial bound as if it were prime.
+  if (!rz_bpsw(&f)) {
     TRY(rz_div(&n1, &tmp, &f));
     TRY(rz_factorize(v, &f));
     err = rz_factorize(v, &n1);
     goto cleanup;
   }
+
+  // f is prime: peel off every power of f, one vector entry per power
+  // (same before-dividing remainder check as the trial-division branch)
+  TRY(rz_mod(&rem, &tmp, &f));
+  while (rz_is_zero(&rem)) {
+    TRY(rz_div(&tmp, &tmp, &f));
+    TRY(rvec_append(v, &f));
+    TRY(rz_mod(&rem, &tmp, &f));
+  }
+
+  err = rz_factorize(v, &tmp);
 
 cleanup:
   rz_clear_multi(&tmp, &f, &n1, &rem, NULL);

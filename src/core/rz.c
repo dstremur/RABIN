@@ -166,8 +166,10 @@ rabin_err_t rz_init_val(rz_t* n, const char* str)
   n->is_neg = (str[0] == '-');
   const char* s = n->is_neg ? str + 1 : str;
 
+  bool saw_digit = false;
   for (size_t i = 0; s[i]; i++) {
     if (!isdigit(s[i])) continue;
+    saw_digit = true;
 
     int digit = s[i] - '0';
 
@@ -187,6 +189,18 @@ rabin_err_t rz_init_val(rz_t* n, const char* str)
       carry = 0;
     }
   }
+
+  // A string with no digits at all is a parse failure, not zero (matches
+  // the rvec_init_val()/rpol_init_val() precedent); the old code silently
+  // returned 0 with SUCCESS for inputs like "abc".
+  if (!saw_digit) {
+    n->is_neg = false;
+    return RABIN_ERR_INVALID_ARG;
+  }
+
+  // Normalize "-0" (or any zero result) to +0: zero never carries a sign.
+  if (rz_is_zero(n)) n->is_neg = false;
+
   rz_trim(n);
   return RABIN_SUCCESS;
 }
@@ -489,6 +503,9 @@ rabin_err_t rz_copy(rz_t* r, const rz_t* a)
 
   if (a->size == 0) {
     r->size = 0;
+    // Source is zero: the destination must not keep a stale sign
+    // (invariant: zero => is_neg == false).
+    r->is_neg = false;
     return RABIN_SUCCESS;
   }
 
@@ -564,6 +581,13 @@ rabin_err_t rz_clear_bit(rz_t* a, int i)
   if (limb < a->size) {
     a->limbs[limb] &= ~((u64)1 << offset);
   }
+
+  // Re-normalize: clearing the top bit can leave a trailing zero limb
+  // (which would make rz_bit_length() over-report), and clearing every
+  // bit produces zero, which must not carry a sign.
+  rabin_err_t err = rz_trim(a);
+  if (err != RABIN_SUCCESS) return err;
+  if (rz_is_zero(a)) a->is_neg = false;
   return RABIN_SUCCESS;
 }
 

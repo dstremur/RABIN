@@ -14,22 +14,25 @@ CFLAGS = -Iinclude -Wall -Wextra -g $(ARCH_FLAGS) -O3 -fopenmp -flto=auto -funro
 LDFLAGS = -fopenmp -lm -flto
 ASFLAGS = -f elf64
 
-
-# Build-time AVX-512 detection: enable -mavx512f only when the compiler
-# accepts the flag and the build machine's CPU exposes avx512f.
-HAVE_AVX512 := $(shell grep -qw avx512f /proc/cpuinfo 2>/dev/null && \
-    printf 'int main(void){return 0;}' | $(CC) -mavx512f -x c - -o /dev/null \
-    2>/dev/null && echo yes)
-ifeq ($(HAVE_AVX512),yes)
-CFLAGS += -mavx512f
-endif
-
 # directories 
 SRC_DIR = src
 INC_DIR = include
 BUILD_DIR = build
 CMD_DIR = cmd
 TEST_DIR = tests
+
+# Build-time AVX-512 detection, scoped to the one file with
+# runtime-dispatched AVX-512 kernels: src/core/rz_logic.c guards them with
+# #if defined(__AVX512F__) and dispatches via __builtin_cpu_supports().
+# The flag used to live in global CFLAGS, which let auto-vectorized
+# AVX-512 code leak into every other object and SIGILL on non-AVX-512
+# targets when this static library is deployed onward.
+HAVE_AVX512 := $(shell grep -qw avx512f /proc/cpuinfo 2>/dev/null && \
+    printf 'int main(void){return 0;}' | $(CC) -mavx512f -x c - -o /dev/null \
+    2>/dev/null && echo yes)
+ifeq ($(HAVE_AVX512),yes)
+$(BUILD_DIR)/$(SRC_DIR)/core/rz_logic.o: CFLAGS += -mavx512f
+endif
 
 SRCS = $(shell find $(SRC_DIR) -name '*.c')
 ASMS = $(shell find $(SRC_DIR) -name '*.asm' -o -name '*.s')
@@ -137,7 +140,8 @@ tests: $(TEST_BINS)
 TESTS = $(notdir $(patsubst $(TEST_DIR)/%.c, %, $(TEST_SRCS)))
 
 TESTS_QUICK = test_add test_add_u64 test_all test_bpsw test_cert test_cmp \
-              test_div test_div_gcd test_divmod test_divmod_u64 test_field \
+              test_div test_div_gcd test_divmod test_divmod_u64 test_factor \
+              test_field \
               test_gcd_extended test_isqrt test_kernel test_kron test_lll \
               test_log_2 test_logic test_lshift test_matrix test_matrix_basic \
               test_matrix_elim test_matrix_kernel test_matrixq test_mod \

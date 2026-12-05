@@ -336,6 +336,95 @@ static void run_internal_comparison()
 // Time budget scales down with size: the largest sizes need only 1-2
 // iterations to be representative, and this keeps the total run time of
 // the extended size list reasonable.
+// =============================================================================
+// PART 1b: rz_newton_div sign matrix (regression for the magnitude-based
+// early exit and the sign-aware correction loop: the old signed compare
+// bailed out with q = 0 for every negative dividend and spun forever
+// for negative divisors)
+// =============================================================================
+
+static void run_newton_sign_matrix()
+{
+  printf("\n--- rz_newton_div: sign matrix vs rz_div ---\n");
+
+  static const char* vals[] = {
+      "0",
+      "1",
+      "-1",
+      "2",
+      "-2",
+      "3",
+      "-3",
+      "7",
+      "-7",
+      "100",
+      "-100",
+      "18446744073709551615",
+      "-18446744073709551615",
+      "18446744073709551616",
+      "-18446744073709551616",
+      "18446744073709551617",
+      "-18446744073709551617",
+      "340282366920938463463374607431768211456",
+      "-340282366920938463463374607431768211456",
+      "340282366920938463463374607431768211457",
+  };
+  const size_t n_vals = sizeof(vals) / sizeof(vals[0]);
+
+  rz_t a, d, q_div, q_newton;
+  rz_init_multi(&a, &d, &q_div, &q_newton, NULL);
+
+  for (size_t i = 0; i < n_vals; i++) {
+    for (size_t j = 0; j < n_vals; j++) {
+      if (strcmp(vals[j], "0") == 0) continue; /* division by zero */
+
+      rz_init_val(&a, vals[i]);
+      rz_init_val(&d, vals[j]);
+
+      rz_div(&q_div, &a, &d);
+      rz_newton_div(&q_newton, &a, &d);
+
+      /* rz_div is GMP-verified truncated division; Newton must agree
+       * on all four sign combinations. */
+      if (rz_cmp(&q_div, &q_newton) != 0) {
+        char* sa = rz_to_string(&a);
+        char* sd = rz_to_string(&d);
+        char* sqd = rz_to_string(&q_div);
+        char* sqn = rz_to_string(&q_newton);
+        fprintf(stderr, "[FATAL ERROR] rz_newton_div mismatch: %s / %s\n", sa,
+                sd);
+        fprintf(stderr, "  rz_div:       %s\n", sqd);
+        fprintf(stderr, "  rz_newton_div: %s\n", sqn);
+        exit(EXIT_FAILURE);
+      }
+
+      /* A zero quotient never carries a sign (|a| < |d| early exit). */
+      if (rz_is_zero(&q_newton) && q_newton.is_neg) {
+        fprintf(stderr, "[FATAL ERROR] rz_newton_div(%s, %s): -0 quotient\n",
+                vals[i], vals[j]);
+        exit(EXIT_FAILURE);
+      }
+    }
+  }
+
+  /* Division by zero and NULL pointers are rejected. */
+  rz_init_val(&a, "7");
+  rz_init_val(&d, "0");
+  if (rz_newton_div(&q_newton, &a, &d) != RABIN_ERR_DIV_BY_ZERO) {
+    fprintf(stderr, "[FATAL ERROR] rz_newton_div did not reject d = 0\n");
+    exit(EXIT_FAILURE);
+  }
+  if (rz_newton_div(NULL, &a, &d) != RABIN_ERR_NULL_PTR ||
+      rz_newton_div(&q_newton, NULL, &d) != RABIN_ERR_NULL_PTR ||
+      rz_newton_div(&q_newton, &a, NULL) != RABIN_ERR_NULL_PTR) {
+    fprintf(stderr, "[FATAL ERROR] rz_newton_div did not reject NULL\n");
+    exit(EXIT_FAILURE);
+  }
+
+  rz_clear_multi(&a, &d, &q_div, &q_newton, NULL);
+  printf("all rz_newton_div sign-matrix cases passed\n");
+}
+
 static double bench_budget(int bits)
 {
   if (bits <= 32768) return 1.0;
@@ -353,6 +442,7 @@ int main()
   srand((unsigned int)time(NULL));
 
   run_edge_cases();
+  run_newton_sign_matrix();
   run_random(state);
 
   print_table_header();

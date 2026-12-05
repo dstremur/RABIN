@@ -25,6 +25,7 @@
  */
 
 #include <ctype.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <math.h>
 #include <stdarg.h>
@@ -36,6 +37,25 @@
 
 #include "../../include/rabin.h"
 #include "../core/rz_internal.h"
+
+rabin_err_t rz_read_full(int fd, void* buf, size_t len)
+{
+  unsigned char* p = (unsigned char*)buf;
+  size_t done = 0;
+
+  while (done < len) {
+    ssize_t n = read(fd, p + done, len - done);
+    if (n > 0) {
+      done += (size_t)n;
+      continue;
+    }
+    if (n < 0 && errno == EINTR) continue;
+    // EOF or a real error: the request cannot be satisfied
+    return RABIN_ERR_INVALID_ARG;
+  }
+
+  return RABIN_SUCCESS;
+}
 
 rabin_err_t rz_gen_random(rz_t* r, u64 bits)
 {
@@ -61,9 +81,9 @@ rabin_err_t rz_gen_random_odd_with_fd(rz_t* r, u64 bits, int fd)
   if (err != RABIN_SUCCESS) return err;
   r->size = limbs_needed;
 
-  // Read random bytes directly using the open file descriptor
-  if (read(fd, r->limbs, limbs_needed * sizeof(u64)) !=
-      (ssize_t)(limbs_needed * sizeof(u64))) {
+  // Read random bytes directly using the open file descriptor (full-read
+  // loop: /dev/urandom may return short counts)
+  if (rz_read_full(fd, r->limbs, limbs_needed * sizeof(u64)) != RABIN_SUCCESS) {
     return RABIN_ERR_INVALID_ARG;
   }
 
@@ -97,9 +117,9 @@ rabin_err_t rz_gen_random_with_fd(rz_t* r, u64 bits, int fd)
   if (err != RABIN_SUCCESS) return err;
   r->size = limbs_needed;
 
-  // Read random bytes directly using the open file descriptor
-  if (read(fd, r->limbs, limbs_needed * sizeof(u64)) !=
-      (ssize_t)(limbs_needed * sizeof(u64))) {
+  // Read random bytes directly using the open file descriptor (full-read
+  // loop: /dev/urandom may return short counts)
+  if (rz_read_full(fd, r->limbs, limbs_needed * sizeof(u64)) != RABIN_SUCCESS) {
     return RABIN_ERR_INVALID_ARG;
   }
 

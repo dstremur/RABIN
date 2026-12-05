@@ -496,6 +496,125 @@ static void benchmark_logic(int bits, double target_sec, gmp_randstate_t state)
 // Time budget scales down with size: the largest sizes need only 1-2
 // iterations to be representative, and this keeps the total run time of
 // the extended size list reasonable.
+// =============================================================================
+// PART 1b: bit operations — set/clear/get/bit_length round-trips plus the
+// re-normalization contract of rz_clear_bit (limb shrink, zero loses its
+// sign) and magnitude semantics for negative values
+// =============================================================================
+
+static void expect_str(const rz_t* n, const char* want, const char* op)
+{
+  char* s = rz_to_string(n);
+  if (s == NULL || strcmp(s, want) != 0) {
+    fprintf(stderr, "[FATAL ERROR] %s: got %s, expected %s\n", op,
+            s ? s : "(null)", want);
+    free(s);
+    exit(EXIT_FAILURE);
+  }
+  free(s);
+}
+
+static void run_bit_op_cases()
+{
+  printf("\n--- set_bit / clear_bit / get_bit / bit_length ---\n");
+
+  rz_t n;
+  rz_init(&n);
+
+  /* bits beyond the current size read as 0 */
+  if (rz_get_bit(&n, 0) != 0 || rz_get_bit(&n, 1000) != 0) {
+    fprintf(stderr, "[FATAL ERROR] get_bit on zero not 0\n");
+    exit(EXIT_FAILURE);
+  }
+  if (rz_bit_length(&n) != 0) {
+    fprintf(stderr, "[FATAL ERROR] bit_length(zero) not 0\n");
+    exit(EXIT_FAILURE);
+  }
+
+  /* set_bit(0) on zero -> 1 */
+  rz_set_bit(&n, 0);
+  expect_str(&n, "1", "set_bit(0) on zero");
+  if (rz_get_bit(&n, 0) != 1 || rz_bit_length(&n) != 1) {
+    fprintf(stderr, "[FATAL ERROR] get_bit/bit_length after set_bit(0)\n");
+    exit(EXIT_FAILURE);
+  }
+
+  /* cross-limb: set_bit(64) on zero -> 2^64, bit_length 65 */
+  rz_set_u64(&n, 0);
+  rz_set_bit(&n, 64);
+  expect_str(&n, "18446744073709551616", "set_bit(64) on zero");
+  if (rz_get_bit(&n, 64) != 1 || rz_get_bit(&n, 63) != 0 ||
+      rz_bit_length(&n) != 65) {
+    fprintf(stderr, "[FATAL ERROR] cross-limb set_bit(64) state\n");
+    exit(EXIT_FAILURE);
+  }
+
+  /* set_bit(127) -> 2^127 + 2^64, bit_length 128 */
+  rz_set_bit(&n, 127);
+  if (rz_get_bit(&n, 127) != 1 || rz_get_bit(&n, 64) != 1 ||
+      rz_bit_length(&n) != 128) {
+    fprintf(stderr, "[FATAL ERROR] set_bit(127) state\n");
+    exit(EXIT_FAILURE);
+  }
+
+  /* clear the top bit -> re-normalized: 2^64, bit_length exactly 65 */
+  rz_clear_bit(&n, 127);
+  expect_str(&n, "18446744073709551616", "clear_bit(127)");
+  if (rz_bit_length(&n) != 65) {
+    fprintf(stderr, "[FATAL ERROR] bit_length not exact after clear_bit\n");
+    exit(EXIT_FAILURE);
+  }
+
+  /* clearing the last set bit -> +0 (zero never carries a sign) */
+  rz_clear_bit(&n, 64);
+  if (!rz_is_zero(&n) || n.is_neg || rz_bit_length(&n) != 0) {
+    fprintf(stderr, "[FATAL ERROR] clear to zero not normalized (+0)\n");
+    exit(EXIT_FAILURE);
+  }
+  expect_str(&n, "0", "cleared to zero");
+
+  /* clear_bit on zero is a no-op that stays +0 */
+  rz_clear_bit(&n, 5);
+  if (!rz_is_zero(&n) || n.is_neg) {
+    fprintf(stderr, "[FATAL ERROR] clear_bit on zero changed the value\n");
+    exit(EXIT_FAILURE);
+  }
+
+  /* negative value: bits are magnitude bits, the sign is preserved */
+  rz_init_val(&n, "-5"); /* magnitude 101b */
+  if (rz_get_bit(&n, 0) != 1 || rz_get_bit(&n, 1) != 0 ||
+      rz_get_bit(&n, 2) != 1 || rz_bit_length(&n) != 3) {
+    fprintf(stderr, "[FATAL ERROR] magnitude bits of -5\n");
+    exit(EXIT_FAILURE);
+  }
+  rz_clear_bit(&n, 0); /* magnitude 100b -> -4 */
+  expect_str(&n, "-4", "clear_bit(0) on -5");
+  if (!n.is_neg || rz_bit_length(&n) != 3) {
+    fprintf(stderr, "[FATAL ERROR] sign/length after clear_bit on -5\n");
+    exit(EXIT_FAILURE);
+  }
+
+  /* clearing every magnitude bit of -1 -> +0 */
+  rz_init_val(&n, "-1");
+  rz_clear_bit(&n, 0);
+  if (!rz_is_zero(&n) || n.is_neg) {
+    fprintf(stderr, "[FATAL ERROR] -1 cleared to zero not normalized\n");
+    exit(EXIT_FAILURE);
+  }
+
+  /* negative indices are rejected */
+  if (rz_set_bit(&n, -1) != RABIN_ERR_INVALID_ARG ||
+      rz_clear_bit(&n, -1) != RABIN_ERR_INVALID_ARG ||
+      rz_set_bit(NULL, 0) != RABIN_ERR_NULL_PTR ||
+      rz_clear_bit(NULL, 0) != RABIN_ERR_NULL_PTR) {
+    fprintf(stderr, "[FATAL ERROR] bit-op argument validation\n");
+    exit(EXIT_FAILURE);
+  }
+
+  rz_clear(&n);
+  printf("all bit-op cases passed\n");
+}
+
 static double bench_budget(int bits)
 {
   if (bits <= 32768) return 1.0;
@@ -513,6 +632,7 @@ int main()
   printf("AVX-512 path: %s\n", rz_supports_avx512() ? "enabled" : "disabled");
 
   run_edge_cases();
+  run_bit_op_cases();
   run_random(state);
 
   print_table_header();
