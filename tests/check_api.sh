@@ -27,7 +27,7 @@ command -v "$NM" >/dev/null 2>&1 || NM=nm
 # Domain-prefixed identifiers written call-style (`name(`) in public headers:
 # covers real declarations plus Doxygen cross-references (`name()`), which
 # keeps docs and API in sync. Prose like "u64s (" does not match.
-grep -hoE '\b(rz|rmatq|rmat|rvec|rpol|rq|ec|u64|u128)[a-z0-9_]*\(' \
+grep -hoE '\b(rz|rmatq|rmat|rvec|rpol|rq|ec|u64|u128|rb)[a-z0-9_]*\(' \
     include/*.h | sed 's/($//' | sort -u > "$tmp/declared"
 
 : > "$tmp/allow"

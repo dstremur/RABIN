@@ -106,6 +106,7 @@
  */
 
 #include "rabin_errors.h"
+#include "rb.h"
 #include "rmat.h"
 #include "rns.h"
 #include "rntt.h"

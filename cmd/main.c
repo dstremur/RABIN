@@ -8,7 +8,8 @@
  * root and natural log, polynomial self-tests, factorization,
  * Pollard rho / p-1, BPSW primality, Jacobi symbol, Tonelli-Shanks
  * square roots, and 2048-bit prime generation. Also prints a debug
- * dump of a rz_t NTT context.
+ * dump of a rz_t NTT context and closes with a ball-arithmetic demo
+ * (sqrt(2) refined to at least 90 certified decimal digits).
  *
  * This is a manual playground, not part of the library API.
  *
@@ -123,7 +124,9 @@ void rntt_ctx_print_debug(const rntt_ctx_t* ctx)
  * NTT context (size 2^8) for the debug dump, factorizes a, runs
  * Pollard rho and p-1 on a, tests a with BPSW, computes the Jacobi
  * symbol (a, b), a Tonelli-Shanks square root of a mod b, and
- * generates a 2048-bit prime.
+ * generates a 2048-bit prime. Finishes with a ball-arithmetic demo:
+ * sqrt(2) refined until ~300 achieved bits, printed with its certified
+ * error bound.
  *
  * Complexity:
  *   Time: dominated by the 2048-bit prime generation and the
@@ -345,6 +348,29 @@ int main()
   //
   rpol_t p = {0};
   rpol_init(&p);
+
+  /* Ball arithmetic demo: sqrt(2) as a certified enclosure. Start at a
+   * modest precision and double it until the ball states the accuracy we
+   * want (~300 bits ~= 90 decimal digits); rb_print() then renders the
+   * midpoint with a strict <1e-k bound that is provably correct. */
+  rb_t two = {{0}, 0, 0, 0}, root = {{0}, 0, 0, 0};
+  rb_init_multi(&two, &root, NULL);
+  rb_set_u64(&two, 2);
+  u64 prec = 256;
+  rabin_err_t err = rb_sqrt(&root, &two, prec);
+  while (err == RABIN_SUCCESS && rb_rel_accuracy_bits(&root) < 3000) {
+    prec *= 2;
+    err = rb_sqrt(&root, &two, prec);
+  }
+  if (err == RABIN_SUCCESS) {
+    printf("achieved accuracy: %lld bits\n",
+           (long long)rb_rel_accuracy_bits(&root));
+    rb_print(&root);
+  } else {
+    fprintf(stderr, "ball sqrt failed (err %d)\n", (int)err);
+  }
+  rb_clear_multi(&two, &root, NULL);
+  rb_clear_constants(); /* ball constants cache: keep leak-clean runs clean */
 
   rz_clear(&my_prime);
   rz_clear_multi(&a, &b, &c, &n, &d, &r, &omega, &psi, NULL);
