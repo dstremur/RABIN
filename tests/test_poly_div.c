@@ -1252,6 +1252,7 @@ int main(int argc, char** argv)
   TIME_TEST(&metrics[idx++], test_gcd_flint(rounds), rounds);
 #endif
   TIME_TEST(&metrics[idx++], test_eval_random(rounds), rounds);
+  TIME_TEST(&metrics[idx++], test_derive_random(rounds), rounds);
 
   if (failures == 0) {
     print_performance_chart(metrics, idx);

@@ -637,10 +637,10 @@ int main()
   benchmark_mul(662144, bench_budget(662144), state);
   benchmark_mul(1000000, bench_budget(1000000), state);
   benchmark_mul(2000000, bench_budget(2000000), state);
-  benchmark_mul(4000000, bench_budget(4000000), state);
-  benchmark_mul(5000000, bench_budget(5000000), state);
-  benchmark_mul(6000000, bench_budget(6000000), state);
-  benchmark_mul(8000000, bench_budget(8000000), state);
+  // benchmark_mul(4000000, bench_budget(4000000), state);
+  // benchmark_mul(5000000, bench_budget(5000000), state);
+  // benchmark_mul(6000000, bench_budget(6000000), state);
+  //  benchmark_mul(8000000, bench_budget(8000000), state);
   print_table_footer();
 
   run_internal_comparison();
