@@ -1,9 +1,23 @@
 /*
  * rzfrobenius.c
  *
- * Frobenius pseudo prime test
+ * Quadratic Frobenius primality test (Grantham).
  *
- * This file implements the quadratic frobenius primality test
+ * For parameters b, c with D = b^2 + 4c, work in the ring
+ * R = Z_n[x] / (x^2 - b*x - c). With the Lucas sequences
+ *
+ *   x^k = U_k * x + (V_k - b * U_k) / 2   (mod n)
+ *
+ * the test checks:
+ *   1. U_k == 0 and V_k^2 == -2c for k = (n+1)/2, i.e. x^{(n+1)/2} lies
+ *      in Z/nZ and x^{n+1} == -2c/2 as a ring element.
+ *   2. Writing n^2 - 1 = 2^r * s with s odd, either x^s == 1 or
+ *      x^{2^j s} == -1 for some j in [0, r-2].
+ *
+ * Cost: two Lucas solves (exponents (n+1)/2 and s), plus one squaring per
+ * step of the loop over j. U_k staying 0 along the doubling chain lets
+ * V_{2k} = (V_k^2 + D*U_k^2)/2 reduce to V_k^2/2, so no further Lucas
+ * solves are needed after the second one.
  *
  * Copyright (C) 2026 Diego Strebel
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -27,6 +41,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,217 +58,212 @@
 #include "../../include/rzrand.h"
 #include "../../include/u64.h"
 
+/* Reduce a into [0, n): rz_mod may leave a negative value, add n if so. */
+static inline void rz_canon(rz_t* a, const rz_t* n)
+{
+  rz_mod(a, a, n);
+  if (a->is_neg) {
+    rz_add(a, a, n);
+  }
+}
+
+/*
+ * One doubling step of the Lucas sequence mod n.
+ *
+ * General identity: V_{2k} = (V_k^2 + D * U_k^2) / 2 with D = b^2 + 4c.
+ * In this test U_k == 0 is maintained along the chain (U_{2k} = U_k*V_k),
+ * so the identity reduces to V_{2k} = V_k^2 / 2. Division by 2 uses
+ * inv2 = (n+1)/2, which satisfies 2*inv2 == 1 (mod n) for odd n.
+ */
+static inline void lucas_chain_step(rz_t* v, const rz_t* inv2, const rz_t* n,
+                                    rz_t* t)
+{
+  rz_sqr(t, v);
+  rz_mul(v, t, inv2);
+  rz_canon(v, n);
+}
+
+/*
+ * Find b, c in [1, 1000]^2 satisfying Grantham's conditions:
+ *   ((b^2 + 4c) / n) == -1   and   ((-c) / n) == 1
+ *
+ * The second condition depends only on c, so the qualifying c values are
+ * collected once; the b-loop then evaluates only the first Jacobi symbol.
+ */
 bool qft_select_parameters(const rz_t* n, rz_t* out_b, rz_t* out_c,
                            rz_t* out_delta)
 {
-  rz_t b, c, delta, neg_c, temp;
-  if (rz_init_multi(&b, &c, &delta, &neg_c, &temp, NULL) != RABIN_SUCCESS)
-    return false;
+  rz_t c, neg_c, delta;
+  if (rz_init_multi(&c, &neg_c, &delta, NULL) != RABIN_SUCCESS) return false;
+
+  // Collect c in [1, 1000] with ((-c)/n) == 1
+  uint32_t good_c[1000];
+  uint32_t n_good = 0;
+
+  for (uint32_t c_val = 1; c_val <= 1000; c_val++) {
+    rz_set_i64(&c, (int64_t)c_val);
+    rz_copy(&neg_c, &c);
+    neg_c.is_neg = !neg_c.is_neg;
+    if (rz_jacobi(&neg_c, n) == 1) {
+      good_c[n_good++] = c_val;
+    }
+  }
 
   bool found = false;
-  for (int b_val = 1; b_val <= 1000; b_val++) {
-    rz_set_i64(&b, b_val);
-    for (int c_val = 1; c_val <= 1000; c_val++) {
-      rz_set_i64(&c, c_val);
 
-      // 1. Calculate delta = b^2 + 4c
-      rz_mul(&delta, &b, &b);
-      rz_mul_i64(&temp, &c, 4);
-      rz_add(&delta, &delta, &temp);
-
-      // 2. Calculate -c for the second Jacobi check
-      rz_copy(&neg_c, &c);
-      neg_c.is_neg = !neg_c.is_neg;
-
-      // Check Grantham's conditions: ((b^2+4c)/n) == -1 and ((-c)/n) == 1
-      if (rz_jacobi(&delta, n) == -1 && rz_jacobi(&neg_c, n) == 1) {
-        rz_copy(out_b, &b);
-        rz_copy(out_c, &c);
-        rz_copy(out_delta, &delta);
+  // delta = b^2 + 4c <= 1000^2 + 4*1000, so plain i64 arithmetic suffices
+  for (uint32_t b_val = 1; b_val <= 1000 && !found; b_val++) {
+    const int64_t b2 = (int64_t)b_val * (int64_t)b_val;
+    for (uint32_t i = 0; i < n_good; i++) {
+      const int64_t d = b2 + 4 * (int64_t)good_c[i];
+      rz_set_i64(&delta, d);
+      if (rz_jacobi(&delta, n) == -1) {
+        rz_set_i64(out_b, (int64_t)b_val);
+        rz_set_i64(out_c, (int64_t)good_c[i]);
+        rz_set_i64(out_delta, d);
         found = true;
-        goto cleanup1;
+        break;
       }
     }
   }
 
-cleanup1:
-  rz_clear_multi(&b, &c, &delta, &neg_c, &temp, NULL);
+  rz_clear_multi(&c, &neg_c, &delta, NULL);
   return found;
 }
 
 /*
-We use
-x^k = U_k x + (V_k - bU_k) / 2 mod n
-Prove later
-*/
-
-rabin_err_t rz_qft_core(rz_t* n, rz_t* b, rz_t* c, rz_t* delta, u64 B)
+ * Core test with pre-selected parameters. Ring: R = Z_n[x]/(x^2 - b*x - c).
+ *
+ *   x^k in Z/nZ     <=>  U_k == 0
+ *   x^k == 1        <=>  U_k == 0 and V_k ==  2
+ *   x^k == -1       <=>  U_k == 0 and V_k == -2
+ */
+rabin_err_t rz_qft_core(const rz_t* n, rz_t* b, rz_t* c, rz_t* delta)
 {
-  // 1) Trial division by primes <= min{B, sqrt(n)}
-  if (!rz_trialdiv(n, B)) {
-    return RABIN_ERR_COMPOSITE;
-  }
+  (void)delta;  // unused: with U_k == 0 the doubling step needs only v^2/2
 
-  // 2) Check for perfect square
+  // Perfect square => composite
   if (rz_is_square(NULL, n)) {
     return RABIN_ERR_COMPOSITE;
   }
 
-  rabin_err_t result = RABIN_SUCCESS;
+  // From here on n is odd and >= 3
+  rabin_err_t result = RABIN_ERR_COMPOSITE;
 
-  // Compute q_param = -c mod n
-  rz_t q_param, two_c, two, minus_two;
-  rz_init_multi(&q_param, &two_c, &two, &minus_two, NULL);
-
-  rz_neg(&q_param, c);
-  rz_mod(&q_param, &q_param, n);
-
-  if (q_param.is_neg) {
-    rz_add(&q_param, &q_param, n);
+  rz_t q_param, two_c, two, minus_two, inv2;
+  rz_t idx, u, v, q, t;
+  rz_t nm1, np1, s;
+  if (rz_init_multi(&q_param, &two_c, &two, &minus_two, &inv2, &idx, &u, &v, &q,
+                    &t, &nm1, &np1, &s, NULL) != RABIN_SUCCESS) {
+    return RABIN_ERR_OUT_OF_MEMORY;
   }
 
-  // Prepare 2 mod n and -2 mod n
+  // q_param = -c mod n (the "Q" of the Lucas sequence, char. poly x^2 - bx - c)
+  rz_neg(&q_param, c);
+  rz_canon(&q_param, n);
+
   rz_set_i64(&two, 2);
-  rz_mod(&two, &two, n);
 
   rz_set_i64(&minus_two, -2);
-  rz_mod(&minus_two, &minus_two, n);
+  rz_canon(&minus_two, n);
 
-  if (minus_two.is_neg) {
-    rz_add(&minus_two, &minus_two, n);
-  }
+  // inv2 = (n+1)/2; for odd n, 2 * inv2 == 1 mod n
+  rz_add_u64(&inv2, n, 1);
+  rz_rshift1(&inv2);
 
-  // 3) x^{(n+1)/2} mod (n, x^2 - bx - c)
-  rz_t idx, u, v, q;
-  rz_init_multi(&idx, &u, &v, &q, NULL);
-
-  // idx = (n + 1) / 2
+  /* Stage 1: k = (n+1)/2.
+   * Require U_k == 0 (x^k in Z/nZ). Then U_{n+1} = U_k*V_k == 0 follows,
+   * and V_{n+1} = (V_k^2 + D*U_k^2)/2 == V_k^2/2; this must equal -2c. */
   rz_add_u64(&idx, n, 1);
   rz_rshift1(&idx);
 
-  // Solve Lucas sequence
   if (rz_lucas_solve_mod(&u, &v, b, &q_param, &q, &idx, n) != RABIN_SUCCESS) {
-    result = RABIN_ERR_COMPOSITE;
-    goto cleanup2;
+    goto cleanup;
   }
 
-  // Check whether x^{(n+1)/2} is in Z/nZ
-  // This is equivalent to U_{(n+1)/2} = 0 mod n
   if (!rz_is_zero(&u)) {
-    result = RABIN_ERR_COMPOSITE;
-    goto cleanup2;
+    goto cleanup;  // x^k not in Z/nZ => composite
   }
 
-  // 4) x^{n+1} mod (n, x^2 - bx - c) = -c
+  lucas_chain_step(&v, &inv2, n, &t);  // v now holds V_{n+1}
 
-  // idx = n + 1
-  rz_add_u64(&idx, n, 1);
-
-  // compute Lucas sequence
-  if (rz_lucas_solve_mod(&u, &v, b, &q_param, &q, &idx, n) != RABIN_SUCCESS) {
-    result = RABIN_ERR_COMPOSITE;
-    goto cleanup2;
-  }
-
-  // Check U_{n+1} = 0 and V_{n+1} = -2c mod n
   rz_mul_i64(&two_c, c, -2);
-  rz_mod(&two_c, &two_c, n);
+  rz_canon(&two_c, n);
 
-  if (two_c.is_neg) {
-    rz_add(&two_c, &two_c, n);
+  if (rz_cmp(&v, &two_c) != 0) {
+    goto cleanup;  // V_{n+1} != -2c => composite
   }
 
-  if (!rz_is_zero(&u) || rz_cmp(&v, &two_c) != 0) {
-    result = RABIN_ERR_COMPOSITE;
-    goto cleanup2;
-  }
+  /* Stage 2: write n^2 - 1 = 2^r * s with s odd.
+   * v2(n-1) + v2(n+1) gives r without computing n^2; the odd parts of
+   * (n-1) and (n+1) multiply to s. For odd n >= 3, r >= 3. */
+  rz_copy(&nm1, n);
+  rz_set_i64(&t, 1);
+  rz_sub(&nm1, &nm1, &t);  // nm1 = n - 1
+  rz_add_u64(&np1, n, 1);  // np1 = n + 1
 
-  // 5)
-  rz_t n_sq, s, exp, pow_2;
-  rz_init_multi(&n_sq, &s, &exp, &pow_2, NULL);
+  const u64 r1 = rz_cnt_trailing_zeros(&nm1);
+  const u64 r2 = rz_cnt_trailing_zeros(&np1);
+  rz_rshift(&nm1, &nm1, r1);
+  rz_rshift(&np1, &np1, r2);
+  rz_mul(&s, &nm1, &np1);  // s = odd part of n^2 - 1
+  const u64 r = r1 + r2;
 
-  rz_set_i64(&s, 1);
-
-  rz_sqr(&n_sq, n);
-  rz_sub(&n_sq, &n_sq, &s);
-
-  // n^2 - 1 = 2^r * s, where s is odd
-  u64 r = rz_cnt_trailing_zeros(&n_sq);
-  rz_rshift(&s, &n_sq, r);
-
-  bool pass = false;
-
-  // First check whether x^s = 1
-  // x^s = U_s x + (V_s - bU_s) / 2 => U_s = 0 and V_s = 2
   if (rz_lucas_solve_mod(&u, &v, b, &q_param, &q, &s, n) != RABIN_SUCCESS) {
-    result = RABIN_ERR_COMPOSITE;
-    goto cleanup3;
+    goto cleanup;
   }
 
-  // x^s = 1 iff U_s = 0 and V_s = 2 mod n
-  if (rz_is_zero(&u) && rz_cmp(&v, &two) == 0) {
-    pass = true;
+  // Require U_s == 0 so the chain below keeps U at 0
+  if (!rz_is_zero(&u)) {
+    goto cleanup;  // composite
   }
 
-  // Otherwise check whether x^(2^j * s) = -1
-  // for some 0 <= j <= r - 2
-  for (u64 j = 0; !pass && j <= r - 2; j++) {
-    rz_set_u64(&pow_2, 1);
-    rz_lshift(&pow_2, &pow_2, j);
-
-    rz_mul(&exp, &pow_2, &s);
-
-    if (rz_lucas_solve_mod(&u, &v, b, &q_param, &q, &exp, n) != RABIN_SUCCESS) {
-      result = RABIN_ERR_COMPOSITE;
-      goto cleanup3;
-    }
-
-    // x^(2^j * s) = -1 iff
-    // U_(2^j * s) = 0 and V_(2^j * s) = -2 mod n
-    if (rz_is_zero(&u) && rz_cmp(&v, &minus_two) == 0) {
-      pass = true;
-    }
-  }
-
-  if (!pass) {
-    result = RABIN_ERR_COMPOSITE;
-  } else {
+  // x^s == 1 <=> V_s == 2 (given U_s == 0)
+  if (rz_cmp(&v, &two) == 0) {
     result = RABIN_SUCCESS;
+    goto cleanup;
   }
 
-cleanup3:
-  rz_clear_multi(&n_sq, &s, &exp, &pow_2, NULL);
+  /* Check x^{2^j s} == -1 for j = 0..r-2 (i.e. V == -2 with U == 0).
+   * Each step doubles the exponent: v <- v^2/2, using inv2. The bound
+   * j + 2 <= r keeps the u64 loop counter from underflowing. */
+  for (u64 j = 0; j + 2 <= r; j++) {
+    if (rz_cmp(&v, &minus_two) == 0) {
+      result = RABIN_SUCCESS;
+      goto cleanup;
+    }
+    lucas_chain_step(&v, &inv2, n, &t);
+  }
 
-cleanup2:
-  rz_clear_multi(&idx, &u, &v, &q, &q_param, &two_c, &two, &minus_two, NULL);
-
+cleanup:
+  rz_clear_multi(&q_param, &two_c, &two, &minus_two, &inv2, &idx, &u, &v, &q,
+                 &t, &nm1, &np1, &s, NULL);
   return result;
 }
 
-rabin_err_t rz_qft_deterministic(rz_t* n)
+rabin_err_t rz_qft_deterministic(const rz_t* n)
 {
+  // Trial division by primes <= min{B, sqrt(n)}
+  if (!rz_trialdiv(n, 50000)) {
+    return RABIN_ERR_COMPOSITE;
+  }
+
   rz_t b, c, delta;
   if (rz_init_multi(&b, &c, &delta, NULL) != RABIN_SUCCESS)
     return RABIN_ERR_OUT_OF_MEMORY;
 
-  // parameter selection
   if (!qft_select_parameters(n, &b, &c, &delta)) {
     rz_clear_multi(&b, &c, &delta, NULL);
     return RABIN_ERR_INCONSISTENT;
   }
 
-  rabin_err_t result = rz_qft_core(n, &b, &c, &delta, 50000);
+  rabin_err_t result = rz_qft_core(n, &b, &c, &delta);
 
   rz_clear_multi(&b, &c, &delta, NULL);
-
   return result;
 }
 
-bool rz_is_prime_qft(rz_t* n)
+bool rz_is_prime_qft(const rz_t* n)
 {
-  if (rz_qft_deterministic(n) == RABIN_SUCCESS) {
-    return true;
-  } else {
-    return false;
-  }
+  return rz_qft_deterministic(n) == RABIN_SUCCESS;
 }

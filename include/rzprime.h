@@ -446,6 +446,10 @@ rabin_err_t rz_gen_provable_arithmetic(rz_t* p, u64 n, rzcert_t** cert_out);
  * @return true if n is a QFT pseudoprime
  * @return false if n is composite
  */
-bool rz_is_prime_qft(rz_t* n);
+bool rz_is_prime_qft(const rz_t* n);
+bool qft_select_parameters(const rz_t* n, rz_t* out_b, rz_t* out_c,
+                           rz_t* out_delta);
+rabin_err_t rz_qft_core(const rz_t* n, rz_t* b, rz_t* c, rz_t* delta);
+rabin_err_t rz_qft_deterministic(const rz_t* n);
 
 #endif

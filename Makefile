@@ -21,6 +21,12 @@ BUILD_DIR = build
 CMD_DIR = cmd
 TEST_DIR = tests
 
+# Set default parallel jobs if -j was not passed on the command line
+NPROCS := $(shell nproc 2>/dev/null || echo 4)
+ifeq ($(filter -j%,$(MAKEFLAGS)),)
+  MAKEFLAGS += -j$(NPROCS)
+endif
+
 # Build-time AVX-512 detection, scoped to the one file with
 # runtime-dispatched AVX-512 kernels: src/core/rz_logic.c guards them with
 # #if defined(__AVX512F__) and dispatches via __builtin_cpu_supports().
@@ -139,7 +145,10 @@ tests: $(TEST_BINS)
 #    correctness subset suitable for CI smoke runs.
 TESTS = $(notdir $(patsubst $(TEST_DIR)/%.c, %, $(TEST_SRCS)))
 
-TESTS_QUICK = test_add test_add_u64 test_all test_bpsw test_cert test_cmp \
+TESTS_QUICK = test_add test_add_u64 test_all test_ball_arith test_ball_core \
+              test_ball_constants test_ball_fuzz test_ball_mag \
+              test_ball_print test_ball_stress test_ball_trsc \
+              test_bpsw test_cert test_cmp \
               test_div test_div_gcd test_divmod test_divmod_u64 test_factor \
               test_field \
               test_gcd_extended test_isqrt test_kernel test_kron test_lll \
@@ -147,6 +156,7 @@ TESTS_QUICK = test_add test_add_u64 test_all test_bpsw test_cert test_cmp \
               test_matrix_elim test_matrix_kernel test_matrixq test_mod \
               test_mod_inverse test_mod_u64 test_mul test_mul_i64 \
               test_neg test_ntt test_poly test_poly_div test_rat test_rns \
+              test_rump \
               test_serialization test_rshift \
               test_sqr test_sub test_u64 test_vector
 
@@ -210,7 +220,10 @@ test-san:
 VALGRIND ?= valgrind
 VALGRIND_FLAGS = --error-exitcode=99 --leak-check=full \
                  --show-leak-kinds=definite,possible
-VALGRIND_TESTS = test_add test_add_u64 test_cholesky test_cmp test_div \
+VALGRIND_TESTS = test_add test_add_u64 test_ball_arith test_ball_core \
+                 test_ball_constants test_ball_mag test_ball_print \
+                 test_ball_stress test_ball_trsc \
+                 test_cholesky test_cmp test_div \
                  test_divmod \
                  test_divmod_u64 test_field test_fincke_pohst test_gcd test_gcd_extended \
                  test_isqrt test_log_2 test_lshift test_mod \
