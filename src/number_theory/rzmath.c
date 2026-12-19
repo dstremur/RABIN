@@ -818,3 +818,38 @@ cleanup:
 
   return err;
 }
+
+// Algorithm 3.39
+rabin_err_t rz_sqrt_mod_p(rz_t* r, rz_t* neg_r, const rz_t* p, const rz_t* a)
+{
+  rz_t p_min_one, four_a, b, desc, u, v, n;
+  rz_init_multi(&p_min_one, &b, &four_a, &desc, &u, &v, &n, NULL);
+
+  rz_sub(&p_min_one, p, &RZ_ONE);
+  rz_mul_i64(&four_a, a, 4);
+  // 1. Choose random b \in Z_p s.t. b^2 - 4a is non-residue mod p
+  do {
+    rz_gen_random_range(&b, &RZ_ONE, &p_min_one);
+    rz_sqr(&desc, &b);
+    rz_sub(&desc, &desc, &four_a);
+
+  } while (rz_jacobi(&desc, p) != -1);
+
+  // 3. Compute x^{(p + 1) / 2}
+
+  rz_copy(&n, &p_min_one);
+  rz_rshift1(&n);
+
+  rz_lucas_mod(&u, &v, &b, a, &n, p);
+
+  rz_neg(r, &u);
+  rz_mul(r, r, a);
+  rz_mod(r, r, p);
+
+  rz_neg(neg_r, r);
+  rz_mod(neg_r, neg_r, p);
+
+  rz_clear_multi(&p_min_one, &b, &four_a, &desc, &u, &v, &n, NULL);
+
+  return RABIN_SUCCESS;
+}

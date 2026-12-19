@@ -337,4 +337,6 @@ rabin_err_t rz_gcd_extended_lehmer(rz_t* u, rz_t* v, rz_t* d, const rz_t* a,
  */
 rabin_err_t rz_cornacchia(rz_t* x, rz_t* y, const rz_t* p, const rz_t* d);
 
+rabin_err_t rz_sqrt_mod_p(rz_t* r, rz_t* neg_r, const rz_t* p, const rz_t* a);
+
 #endif

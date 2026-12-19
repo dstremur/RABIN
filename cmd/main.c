@@ -249,6 +249,8 @@ int main()
   printf("y: ");
   rz_println(&y);
 
+  rz_sqrt_mod_p(&x, &y, &b, &a);
+
   rz_clear_multi(&x, &y, &z, NULL);
 
   rz_gen_safe_prime(&c, 512);
