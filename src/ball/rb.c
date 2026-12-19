@@ -527,10 +527,21 @@ rabin_err_t rb_set(rb_t* r, const rb_t* a)
 
 rabin_err_t rb_round(rb_t* r, const rb_t* a, u64 prec)
 {
-  if (r == NULL || a == NULL) return RABIN_ERR_NULL_PTR;
-  if (prec == 0) return RABIN_ERR_INVALID_ARG;
+  if (r == NULL) return RABIN_ERR_NULL_PTR;
+  if (a == NULL) {
+    ball_poison(r);
+    return RABIN_ERR_NULL_PTR;
+  }
+  if (prec == 0) {
+    ball_poison(r);
+    return RABIN_ERR_INVALID_ARG;
+  }
   size_t n = rb_bits(&a->m);
-  if (n <= prec) return rb_set(r, a);
+  if (n <= prec) {
+    rabin_err_t err = rb_set(r, a);
+    if (err != RABIN_SUCCESS) ball_poison(r);
+    return err;
+  }
 
   /* TLS scratch mantissa (warm limbs; see ball_bound_cmp). */
   static __thread rz_t T;
@@ -539,6 +550,7 @@ rabin_err_t rb_round(rb_t* r, const rb_t* a, u64 prec)
   rabin_err_t err = rz_copy(&T, &a->m);
   if (err == RABIN_SUCCESS) err = ball_truncate(&e, &T, &rad, e, prec);
   if (err == RABIN_SUCCESS) err = ball_store(r, &T, e, &rad);
+  if (err != RABIN_SUCCESS) ball_poison(r);
   return err;
 }
 

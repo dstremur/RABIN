@@ -67,6 +67,17 @@ static rabin_err_t ball_add_core(rb_t* r, const rb_t* a, const rz_t* bm, i64 eb,
   const bool bz = rz_is_zero(bm);
   const i64 uea = az ? INT64_MIN : i64_add_clamped(a->e, (i64)rb_bits(&a->m));
   const i64 ueb = bz ? INT64_MIN : i64_add_clamped(eb, (i64)rb_bits(bm));
+  /* Absorption thresholds ue - prec - RB_ABSORB_GAP. Exponents are
+   * bounded by RB_EXP_MIN/MAX (±2^53), so uea/ueb differ by at most
+   * ~2^54 plus mantissa bits: any prec at or above 2^55 always absorbs.
+   * Saturating prec there keeps the threshold arithmetic in i64 without
+   * overflow for arbitrarily large prec. */
+  const i64 prec_sat =
+      prec > (u64)(INT64_C(1) << 55) ? (INT64_C(1) << 55) : (i64)prec;
+  const i64 thr_a =
+      i64_sub_clamped(i64_sub_clamped(ueb, prec_sat), RB_ABSORB_GAP);
+  const i64 thr_b =
+      i64_sub_clamped(i64_sub_clamped(uea, prec_sat), RB_ABSORB_GAP);
 
   /* TLS scratch mantissas: zero-initialized (rz_init state), kept warm
    * across calls and never cleared, so hot-path add/sub perform no
@@ -81,7 +92,7 @@ static rabin_err_t ball_add_core(rb_t* r, const rb_t* a, const rz_t* bm, i64 eb,
     /* Zero + zero: the exact zero mantissa carries ra + rb. */
     err = rz_copy(&mid, bm); /* bm is zero */
     if (err != RABIN_SUCCESS) return err;
-  } else if (az || (!bz && uea <= ueb - (i64)prec - RB_ABSORB_GAP)) {
+  } else if (az || (!bz && uea <= thr_a)) {
     /* The a-mantissa is zero or negligible: fold |a| into the radius
      * and take b as the result mantissa. */
     if (!az) {
@@ -95,7 +106,7 @@ static rabin_err_t ball_add_core(rb_t* r, const rb_t* a, const rz_t* bm, i64 eb,
     }
     err = rz_copy(&mid, bm);
     e = eb;
-  } else if (bz || ueb <= uea - (i64)prec - RB_ABSORB_GAP) {
+  } else if (bz || ueb <= thr_b) {
     /* Symmetric: fold |b| into the radius, keep a's mantissa. */
     if (!bz) {
       rb_mag_t mb, t;
@@ -110,10 +121,17 @@ static rabin_err_t ball_add_core(rb_t* r, const rb_t* a, const rz_t* bm, i64 eb,
     e = a->e;
   } else {
     /* Exact aligned mantissa sum. With the gap ruled out above, the
-     * alignment shift is bounded by prec + RB_ABSORB_GAP + bits(other). */
+     * alignment shift is bounded by prec + RB_ABSORB_GAP + bits(other),
+     * but prec itself is uncapped, so guard the shifts explicitly:
+     * rz_lshift takes an int and materializing more than
+     * RB_ARITH_MAX_SHIFT bits is refused, matching ball_truncate. */
     i64 ne = a->e < eb ? a->e : eb;
-    err = rz_lshift(&mid, bm, (int)(eb - ne));
-    if (err == RABIN_SUCCESS) err = rz_lshift(&T, &a->m, (int)(a->e - ne));
+    i64 sh_b, sh_a;
+    if (!i64_sub_checked(eb, ne, &sh_b) || !i64_sub_checked(a->e, ne, &sh_a) ||
+        sh_b > (i64)RB_ARITH_MAX_SHIFT || sh_a > (i64)RB_ARITH_MAX_SHIFT)
+      return RABIN_ERR_OVERFLOW;
+    err = rz_lshift(&mid, bm, (int)sh_b);
+    if (err == RABIN_SUCCESS) err = rz_lshift(&T, &a->m, (int)sh_a);
     if (err == RABIN_SUCCESS) err = rz_add(&S, &mid, &T);
     if (err == RABIN_SUCCESS) rz_swap(&mid, &S);
     e = ne;
@@ -127,16 +145,32 @@ static rabin_err_t ball_add_core(rb_t* r, const rb_t* a, const rz_t* bm, i64 eb,
 
 rabin_err_t rb_add(rb_t* r, const rb_t* a, const rb_t* b, u64 prec)
 {
-  if (r == NULL || a == NULL || b == NULL) return RABIN_ERR_NULL_PTR;
-  if (prec == 0) return RABIN_ERR_INVALID_ARG;
+  if (r == NULL) return RABIN_ERR_NULL_PTR;
+  if (a == NULL || b == NULL) {
+    ball_poison(r);
+    return RABIN_ERR_NULL_PTR;
+  }
+  if (prec == 0) {
+    ball_poison(r);
+    return RABIN_ERR_INVALID_ARG;
+  }
   rb_mag_t ra = {a->rm, a->re}, rbm = {b->rm, b->re};
-  return ball_add_core(r, a, &b->m, b->e, &ra, &rbm, prec);
+  rabin_err_t err = ball_add_core(r, a, &b->m, b->e, &ra, &rbm, prec);
+  if (err != RABIN_SUCCESS) ball_poison(r);
+  return err;
 }
 
 rabin_err_t rb_sub(rb_t* r, const rb_t* a, const rb_t* b, u64 prec)
 {
-  if (r == NULL || a == NULL || b == NULL) return RABIN_ERR_NULL_PTR;
-  if (prec == 0) return RABIN_ERR_INVALID_ARG;
+  if (r == NULL) return RABIN_ERR_NULL_PTR;
+  if (a == NULL || b == NULL) {
+    ball_poison(r);
+    return RABIN_ERR_NULL_PTR;
+  }
+  if (prec == 0) {
+    ball_poison(r);
+    return RABIN_ERR_INVALID_ARG;
+  }
   rb_mag_t ra = {a->rm, a->re}, rbm = {b->rm, b->re};
   /* Negate b's mantissa into a TLS scratch (warm limbs, never cleared);
    * the radius is unchanged. */
@@ -146,6 +180,7 @@ rabin_err_t rb_sub(rb_t* r, const rb_t* a, const rb_t* b, u64 prec)
     if (!rz_is_zero(&NB)) NB.is_neg = !NB.is_neg;
     err = ball_add_core(r, a, &NB, b->e, &ra, &rbm, prec);
   }
+  if (err != RABIN_SUCCESS) ball_poison(r);
   return err;
 }
 
@@ -153,8 +188,15 @@ rabin_err_t rb_sub(rb_t* r, const rb_t* a, const rb_t* b, u64 prec)
 
 rabin_err_t rb_mul(rb_t* r, const rb_t* a, const rb_t* b, u64 prec)
 {
-  if (r == NULL || a == NULL || b == NULL) return RABIN_ERR_NULL_PTR;
-  if (prec == 0) return RABIN_ERR_INVALID_ARG;
+  if (r == NULL) return RABIN_ERR_NULL_PTR;
+  if (a == NULL || b == NULL) {
+    ball_poison(r);
+    return RABIN_ERR_NULL_PTR;
+  }
+  if (prec == 0) {
+    ball_poison(r);
+    return RABIN_ERR_INVALID_ARG;
+  }
   rb_mag_t ma, mb, ra = {a->rm, a->re}, rbm = {b->rm, b->re};
   rb_mag_t t1, t2, t3, rad;
   rb_mag_zero(&rad);
@@ -171,17 +213,27 @@ rabin_err_t rb_mul(rb_t* r, const rb_t* a, const rb_t* b, u64 prec)
   /* TLS scratch midpoint product (warm limbs; never cleared). */
   static __thread rz_t mid;
   if (err == RABIN_SUCCESS) err = rz_mul(&mid, &a->m, &b->m);
-  i64 e = i64_add_clamped(a->e, b->e);
+  i64 e = 0;
+  if (err == RABIN_SUCCESS && !i64_add_checked(a->e, b->e, &e))
+    err = RABIN_ERR_OVERFLOW;
   if (err == RABIN_SUCCESS) err = ball_truncate(&e, &mid, &rad, e, prec);
   if (err == RABIN_SUCCESS) err = ball_store(r, &mid, e, &rad);
+  if (err != RABIN_SUCCESS) ball_poison(r);
   return err;
 }
 
 rabin_err_t rb_sqr(rb_t* r, const rb_t* a, u64 prec)
 {
-  if (r == NULL || a == NULL) return RABIN_ERR_NULL_PTR;
-  if (prec == 0) return RABIN_ERR_INVALID_ARG;
-  return rb_mul(r, a, a, prec);
+  if (r == NULL) return RABIN_ERR_NULL_PTR;
+  if (a == NULL) {
+    ball_poison(r);
+    return RABIN_ERR_NULL_PTR;
+  }
+  if (prec == 0) {
+    ball_poison(r);
+    return RABIN_ERR_INVALID_ARG;
+  }
+  return rb_mul(r, a, a, prec); /* rb_mul poisons on error */
 }
 
 /* --- div / inv ----------------------------------------------------------- */
@@ -297,8 +349,15 @@ static rabin_err_t ball_inv_core(rb_t* r, const rb_t* a, u64 prec)
 
 rabin_err_t rb_inv(rb_t* r, const rb_t* a, u64 prec)
 {
-  if (r == NULL || a == NULL) return RABIN_ERR_NULL_PTR;
-  if (prec == 0) return RABIN_ERR_INVALID_ARG;
+  if (r == NULL) return RABIN_ERR_NULL_PTR;
+  if (a == NULL) {
+    ball_poison(r);
+    return RABIN_ERR_NULL_PTR;
+  }
+  if (prec == 0) {
+    ball_poison(r);
+    return RABIN_ERR_INVALID_ARG;
+  }
   /* No entry poison: r may alias a, which must remain readable; the
    * core writes r only in its final store and every error path ends
    * poisoned below. */
@@ -309,8 +368,15 @@ rabin_err_t rb_inv(rb_t* r, const rb_t* a, u64 prec)
 
 rabin_err_t rb_div(rb_t* r, const rb_t* a, const rb_t* b, u64 prec)
 {
-  if (r == NULL || a == NULL || b == NULL) return RABIN_ERR_NULL_PTR;
-  if (prec == 0) return RABIN_ERR_INVALID_ARG;
+  if (r == NULL) return RABIN_ERR_NULL_PTR;
+  if (a == NULL || b == NULL) {
+    ball_poison(r);
+    return RABIN_ERR_NULL_PTR;
+  }
+  if (prec == 0) {
+    ball_poison(r);
+    return RABIN_ERR_INVALID_ARG;
+  }
   u64 t = prec + rb_guard_bits(prec);
   if (t > RB_ARITH_MAX_SHIFT) {
     ball_poison(r);
@@ -330,8 +396,15 @@ rabin_err_t rb_div(rb_t* r, const rb_t* a, const rb_t* b, u64 prec)
 
 rabin_err_t rb_sqrt(rb_t* r, const rb_t* a, u64 prec)
 {
-  if (r == NULL || a == NULL) return RABIN_ERR_NULL_PTR;
-  if (prec == 0) return RABIN_ERR_INVALID_ARG;
+  if (r == NULL) return RABIN_ERR_NULL_PTR;
+  if (a == NULL) {
+    ball_poison(r);
+    return RABIN_ERR_NULL_PTR;
+  }
+  if (prec == 0) {
+    ball_poison(r);
+    return RABIN_ERR_INVALID_ARG;
+  }
   if (!rb_is_nonneg(a)) {
     ball_poison(r);
     return RABIN_ERR_INVALID_ARG;
@@ -345,7 +418,10 @@ rabin_err_t rb_sqrt(rb_t* r, const rb_t* a, u64 prec)
   i64 eL = 0, eH = 0;
   err = ball_bound_rz(&L, &eL, a, -1);
   if (err == RABIN_SUCCESS) err = ball_bound_rz(&H, &eH, a, +1);
-  if (err != RABIN_SUCCESS) return err;
+  if (err != RABIN_SUCCESS) {
+    ball_poison(r);
+    return err;
+  }
   if (rz_is_zero(&H)) {
     /* Nonneg with hi bound 0: a is the exact zero ball. */
     return rb_set_u64(r, 0);
@@ -410,15 +486,29 @@ rabin_err_t rb_sqrt(rb_t* r, const rb_t* a, u64 prec)
 
 rabin_err_t rb_pow_u64(rb_t* r, const rb_t* a, u64 k, u64 prec)
 {
-  if (r == NULL || a == NULL) return RABIN_ERR_NULL_PTR;
-  if (prec == 0) return RABIN_ERR_INVALID_ARG;
-  if (k == 0) return rb_set_u64(r, 1);
-  if (k == 1) return rb_round(r, a, prec);
+  if (r == NULL) return RABIN_ERR_NULL_PTR;
+  if (a == NULL) {
+    ball_poison(r);
+    return RABIN_ERR_NULL_PTR;
+  }
+  if (prec == 0) {
+    ball_poison(r);
+    return RABIN_ERR_INVALID_ARG;
+  }
+  if (k == 0) {
+    rabin_err_t err = rb_set_u64(r, 1);
+    if (err != RABIN_SUCCESS) ball_poison(r);
+    return err;
+  }
+  if (k == 1) return rb_round(r, a, prec); /* rb_round poisons on error */
 
   u64 lb = 0;
   for (u64 x = k; x; x >>= 1) lb++;
   u64 t = prec + rb_guard_bits(prec) + lb;
-  if (t > RB_ARITH_MAX_SHIFT) return RABIN_ERR_OVERFLOW;
+  if (t > RB_ARITH_MAX_SHIFT) {
+    ball_poison(r);
+    return RABIN_ERR_OVERFLOW;
+  }
 
   /* TLS scratch balls (warm mantissas; see ball_add_core). */
   static __thread rb_t acc, base, tmp;

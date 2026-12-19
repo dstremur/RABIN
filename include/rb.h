@@ -95,7 +95,8 @@ rabin_err_t rb_swap(rb_t* a, rb_t* b);
 rabin_err_t rb_set(rb_t* r, const rb_t* a);
 
 /**
- * @brief Copy rounded to `prec` midpoint bits (the only lossy primitive).
+ * @brief Copy rounded to `prec` midpoint bits (the only explicitly lossy
+ * primitive).
  *
  * Every discarded bit is charged into the radius (rounded up), so the
  * output interval contains the input interval.
@@ -135,9 +136,71 @@ rabin_err_t rb_set_interval(rb_t* r, const rb_t* lo, const rb_t* hi, u64 prec);
 
 /* --- arithmetic (prec = target midpoint bits) ---------------------------- */
 
+/**
+ * @brief Addition \f$a + b\f$.
+ *
+ * The midpoint sum is computed exactly on integers; the radius is
+ * \f$\rho_a + \rho_b\f$ plus one sticky truncation charge when the
+ * midpoint is rounded to `prec` bits. When one midpoint is negligible
+ * relative to the other, its magnitude is folded into the radius
+ * instead of being aligned into the mantissa sum (conservative).
+ *
+ * @param[out] r    Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  a    First addend.
+ * @param[in]  b    Second addend.
+ * @param[in]  prec Target midpoint precision in bits (>= 1). Uncapped,
+ *                  but an alignment shift past 2^24 bits reports
+ *                  `RABIN_ERR_OVERFLOW`.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_INVALID_ARG for prec == 0, RABIN_ERR_OVERFLOW, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_sub(), rb_round()
+ */
 rabin_err_t rb_add(rb_t* r, const rb_t* a, const rb_t* b, u64 prec);
+
+/**
+ * @brief Subtraction \f$a - b\f$ (same radius rule as rb_add()).
+ *
+ * @param[out] r    Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  a    Minuend.
+ * @param[in]  b    Subtrahend.
+ * @param[in]  prec Target midpoint precision in bits (>= 1).
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_INVALID_ARG for prec == 0, RABIN_ERR_OVERFLOW, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_add(), rb_round()
+ */
 rabin_err_t rb_sub(rb_t* r, const rb_t* a, const rb_t* b, u64 prec);
+
+/**
+ * @brief Multiplication \f$a \cdot b\f$.
+ *
+ * The midpoint product is exact; the radius bounds
+ * \f$|\mu_a| \rho_b + |\mu_b| \rho_a + \rho_a \rho_b\f$ plus one
+ * sticky truncation charge when rounded to `prec` bits.
+ *
+ * @param[out] r    Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  a    First factor.
+ * @param[in]  b    Second factor.
+ * @param[in]  prec Target midpoint precision in bits (>= 1).
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_INVALID_ARG for prec == 0, RABIN_ERR_OVERFLOW, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_sqr(), rb_round()
+ */
 rabin_err_t rb_mul(rb_t* r, const rb_t* a, const rb_t* b, u64 prec);
+
+/**
+ * @brief Square \f$a^2\f$ (via rb_mul()).
+ *
+ * @param[out] r    Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  a    Operand.
+ * @param[in]  prec Target midpoint precision in bits (>= 1).
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_INVALID_ARG for prec == 0, RABIN_ERR_OVERFLOW, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_mul()
+ */
 rabin_err_t rb_sqr(rb_t* r, const rb_t* a, u64 prec);
 
 /**

@@ -888,6 +888,7 @@ TEST(exponent_range_boundary)
   a.re = MAXE;
   TEST_ASSERT(rb_add(&r, &a, &a, 64) == RABIN_ERR_OVERFLOW,
               "radius past ceiling overflows");
+  TEST_ASSERT(is_poison(&r), "radius past ceiling add poisons");
   TEST_ASSERT(rb_div(&r, &a, &a, 64) == RABIN_ERR_OVERFLOW,
               "huge-radius div overflows");
   TEST_ASSERT(is_poison(&r), "huge-radius div poisons");

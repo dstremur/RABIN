@@ -586,11 +586,25 @@ TEST(alias_ops)
   rb_set(&d, &a);
   TEST_ASSERT(rb_add(&d, &d, &b, 53) == RABIN_SUCCESS, "add alias a");
   TEST_ASSERT(rb_contains(&c, &d) && rb_contains(&d, &c), "add alias == plain");
+  rb_set(&d, &b);
+  TEST_ASSERT(rb_add(&d, &a, &d, 53) == RABIN_SUCCESS, "add alias b");
+  TEST_ASSERT(rb_contains(&c, &d) && rb_contains(&d, &c),
+              "add alias b == plain");
 
   TEST_ASSERT(rb_sub(&c, &a, &b, 53) == RABIN_SUCCESS, "sub plain");
   rb_set(&d, &b);
-  TEST_ASSERT(rb_sub(&a, &a, &d, 53) == RABIN_SUCCESS, "sub alias b");
-  TEST_ASSERT(rb_contains(&c, &a) && rb_contains(&a, &c), "sub alias == plain");
+  TEST_ASSERT(rb_sub(&a, &a, &d, 53) == RABIN_SUCCESS, "sub alias a");
+  TEST_ASSERT(rb_contains(&c, &a) && rb_contains(&a, &c),
+              "sub alias a == plain");
+  /* Restore the original operands (a was overwritten above). */
+  rb_set_i64(&a, 355);
+  set_pow2_radius(&a, -30);
+  rb_set_i64(&b, 113);
+  set_pow2_radius(&b, -20);
+  rb_set(&d, &b);
+  TEST_ASSERT(rb_sub(&d, &a, &d, 53) == RABIN_SUCCESS, "sub alias b");
+  TEST_ASSERT(rb_contains(&c, &d) && rb_contains(&d, &c),
+              "sub alias b == plain");
 
   rb_set_i64(&a, 1);
   set_pow2_radius(&a, -5);
@@ -617,15 +631,77 @@ TEST(prec_zero)
   rb_init_multi(&a, &b, &r, NULL);
   rb_set_i64(&a, 1);
   rb_set_i64(&b, 2);
+  /* Every error path must poison r (sentinel 42) to the exact zero ball. */
+  rb_set_i64(&r, 42);
   TEST_ASSERT(rb_add(&r, &a, &b, 0) == RABIN_ERR_INVALID_ARG, "add prec0");
+  TEST_ASSERT(is_poison(&r), "add prec0 poisons");
+  rb_set_i64(&r, 42);
   TEST_ASSERT(rb_sub(&r, &a, &b, 0) == RABIN_ERR_INVALID_ARG, "sub prec0");
+  TEST_ASSERT(is_poison(&r), "sub prec0 poisons");
+  rb_set_i64(&r, 42);
   TEST_ASSERT(rb_mul(&r, &a, &b, 0) == RABIN_ERR_INVALID_ARG, "mul prec0");
+  TEST_ASSERT(is_poison(&r), "mul prec0 poisons");
+  rb_set_i64(&r, 42);
   TEST_ASSERT(rb_sqr(&r, &a, 0) == RABIN_ERR_INVALID_ARG, "sqr prec0");
+  TEST_ASSERT(is_poison(&r), "sqr prec0 poisons");
+  rb_set_i64(&r, 42);
+  TEST_ASSERT(rb_round(&r, &a, 0) == RABIN_ERR_INVALID_ARG, "round prec0");
+  TEST_ASSERT(is_poison(&r), "round prec0 poisons");
+  rb_set_i64(&r, 42);
   TEST_ASSERT(rb_inv(&r, &a, 0) == RABIN_ERR_INVALID_ARG, "inv prec0");
+  TEST_ASSERT(is_poison(&r), "inv prec0 poisons");
+  rb_set_i64(&r, 42);
   TEST_ASSERT(rb_div(&r, &a, &b, 0) == RABIN_ERR_INVALID_ARG, "div prec0");
+  TEST_ASSERT(is_poison(&r), "div prec0 poisons");
+  rb_set_i64(&r, 42);
   TEST_ASSERT(rb_sqrt(&r, &a, 0) == RABIN_ERR_INVALID_ARG, "sqrt prec0");
+  TEST_ASSERT(is_poison(&r), "sqrt prec0 poisons");
+  rb_set_i64(&r, 42);
   TEST_ASSERT(rb_pow_u64(&r, &a, 2, 0) == RABIN_ERR_INVALID_ARG, "pow prec0");
+  TEST_ASSERT(is_poison(&r), "pow prec0 poisons");
   rb_clear_multi(&a, &b, &r, NULL);
+}
+
+TEST(add_huge_gap)
+{
+  rb_t a, b, r, want;
+  rb_init_multi(&a, &b, &r, &want, NULL);
+  rb_set_i64(&a, 1);
+  rb_set_i64(&b, 1);
+
+  /* Gap 2^25 with prec 2^25: absorption does not trigger, so the exact
+   * branch would need a 2^25-bit alignment shift, past the 2^24 cap.
+   * Must refuse with OVERFLOW + poison, never truncate the shift. */
+  TEST_ASSERT(rb_mul_2exp(&b, &b, UINT64_C(1) << 25) == RABIN_SUCCESS,
+              "huge gap b ok");
+  rb_set_i64(&r, 42);
+  TEST_ASSERT(rb_add(&r, &a, &b, UINT64_C(1) << 25) == RABIN_ERR_OVERFLOW,
+              "huge gap add overflows");
+  TEST_ASSERT(is_poison(&r), "huge gap add poisons");
+
+  /* Same gap at prec 64: absorption folds the tiny addend into the
+   * radius and succeeds, still containing the dominant operand. */
+  TEST_ASSERT(rb_add(&r, &a, &b, 64) == RABIN_SUCCESS, "huge gap absorb ok");
+  TEST_ASSERT(rb_contains(&r, &b), "absorb contains dominant operand");
+  TEST_ASSERT(!rb_is_exact(&r), "absorb grew radius");
+
+  /* Boundary: shift exactly 2^24 is allowed and stays exact. */
+  rb_set_i64(&b, 1);
+  TEST_ASSERT(rb_mul_2exp(&b, &b, UINT64_C(1) << 24) == RABIN_SUCCESS,
+              "boundary b ok");
+  TEST_ASSERT(rb_add(&r, &a, &b, (UINT64_C(1) << 24) + 1) == RABIN_SUCCESS,
+              "boundary shift ok");
+  TEST_ASSERT(rb_is_exact(&r), "boundary add exact");
+
+  /* prec beyond INT64_MAX must not overflow the absorb threshold:
+   * small mantissas absorb and the result still contains the exact sum. */
+  rb_set_i64(&a, 1);
+  rb_set_i64(&b, 2);
+  TEST_ASSERT(rb_add(&r, &a, &b, (u64)INT64_MAX + 1) == RABIN_SUCCESS,
+              "prec > INT64_MAX ok");
+  rb_set_i64(&want, 3);
+  TEST_ASSERT(rb_contains(&r, &want), "prec > INT64_MAX contains sum");
+  rb_clear_multi(&a, &b, &r, &want, NULL);
 }
 
 /* --- entry point -----------------------------------------------------------
@@ -644,6 +720,7 @@ int main(void)
   RUN_TEST(pow_u64_basic);
   RUN_TEST(alias_ops);
   RUN_TEST(prec_zero);
+  RUN_TEST(add_huge_gap);
   TEST_REPORT();
   return 0;
 }
