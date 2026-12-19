@@ -86,9 +86,10 @@ exact rz/rm integer computation  →  one truncation to prec midpoint bits
                                  →  input radii propagated (scaled, rounded up)
 ```
 
-- **`rb_round()` is the only lossy primitive.** All other "rounding" happens
-  inside it. It charges every discarded bit (rounded up) into the radius, so
-  the output interval always contains the input interval.
+- **`ball_truncate()` is the only lossy primitive** (internal; `rb_round()`
+  is its public wrapper). Every arithmetic operation truncates its exact
+  midpoint through it, charging every discarded bit (rounded up) into the
+  radius, so the output interval always contains the input interval.
 - **Truncation charges are exact powers of two.** Because the pre-rounding
   computation is done exactly on integers, the size of what was thrown away
   is known exactly — no statistical hand-waving, no "one ulp maybe".
@@ -148,7 +149,7 @@ All functions return `rabin_err_t`, take results first, and allow aliasing
 | Function | Notes |
 |---|---|
 | `rb_set`, `rb_set_rz`, `rb_set_i64`, `rb_set_u64` | exact |
-| `rb_round(r, a, prec)` | **the only lossy primitive**; charges all dropped bits upward into the radius |
+| `rb_round(r, a, prec)` | **the only explicitly lossy primitive** (public wrapper over `ball_truncate()`); charges all dropped bits upward into the radius |
 | `rb_set_str` | terminating decimals, stored *exactly* — only those that are exactly dyadic (`0.5`, `1.25`, `255e-2`); `0.1` is rejected with `RABIN_ERR_INVALID_ARG` (see `rb_set_interval` below) |
 | `rb_set_interval(r, lo, hi, prec)` | smallest ball (within 1 ulp at `prec`) covering `[lo, hi]`; the way to enclose an arbitrary decimal like `0.1` |
 
@@ -156,7 +157,7 @@ All functions return `rabin_err_t`, take results first, and allow aliasing
 
 | Function | Radius behavior |
 |---|---|
-| `rb_add`, `rb_sub` | ρ = α + β (+1 ulp, +sticky) |
+| `rb_add`, `rb_sub` | ρ = α + β (+1 ulp, +sticky); absorption folds the whole negligible addend's magnitude (and its radius) into ρ |
 | `rb_mul`, `rb_sqr` | ρ = β·\|a\| + α·\|b\| + α·β + charge |
 | `rb_div`, `rb_inv` | **requires** `rb_excludes_zero(b)`; ρ scaled by the worst case inside the divisor band |
 | `rb_sqrt` | **requires** `rb_is_nonneg(a)`; cancellation at zero handled (`sqrt(0) = 0`) |
@@ -279,7 +280,7 @@ jeopardize rigor — the rigor model **is** the performance model:
 
 ## 8. Testing and verification
 
-The rigor claims are tested, not asserted. Nine suites cover the module:
+The rigor claims are tested, not asserted. Ten suites cover the module:
 
 | Suite | What it proves |
 |---|---|
@@ -291,6 +292,7 @@ The rigor claims are tested, not asserted. Nine suites cover the module:
 | `test_ball_trsc` (B6) | `exp`/`ln`/`agm` against oracles in both directions |
 | `test_ball_print` (B7) | certified decimal output (rounding direction, `<1e−k` bounds) |
 | `test_ball_stress` (B7) | performance + no-allocation steady state (internal) |
+| `test_ball_showcase` (B7) | `pi`, `e`, `e^pi` pinned to 10000 independently verified digits at prec 34000 (nightly only, not in `test_quick`) |
 | `test_rump` (B7) | torture suite: Rump polynomial, exponent-gap absorption, Ramanujan near-integer, aliasing, zero-straddling domains, Muller's recurrence — all judged against exact `rz_t`/`rq_t` oracles |
 
 Run:
