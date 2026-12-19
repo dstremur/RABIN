@@ -1,0 +1,134 @@
+% =====================================================================
+\chapter{Construction}\label{ch:construction}
+% =====================================================================
+
+This chapter covers getting numbers \emph{into} balls: the exact
+constructors, the dyadic-only decimal parser, the single lossy
+primitive \code{rb\_round}, and the exact scaling operations.
+
+\section{Exact constructors}
+
+The integer constructors are exact by definition — the radius is set
+to zero:
+
+\begin{itemize}[leftmargin=*,nosep]
+\item \code{rb\_set($r$, $a$)} — exact copy;
+\item \code{rb\_set\_rz($r$, $m$)}, \code{rb\_set\_i64($r$, $v$)},
+  \code{rb\_set\_u64($r$, $v$)} — exact integers, $e = 0$, $r_m = 0$;
+\item \code{rb\_set\_str($r$, $s$)} — exact terminating decimals, but
+  only those that are exactly dyadic (Section~\ref{sec:str}).
+\end{itemize}
+
+\section{Decimal parsing: dyadic-only, by design}\label{sec:str}
+
+The midpoint of a ball is a dyadic rational — an integer times a power
+of two — and the library refuses to pretend otherwise.
+\code{rb\_set\_str} parses a terminating decimal
+$M \cdot 10^{\,\code{scale}}$ (sign, integer digits, optional fraction,
+optional \code{e±digits} exponent; total digits capped at $4{,}932{,}000$,
+mantissa accumulated in 19-digit chunks since $10^{19}$ fits a
+\code{uint64\_t}; $|\code{scale}| \le 2^{20}$, else
+\code{RABIN\_ERR\_OVERFLOW}) and makes it dyadic \emph{exactly}:
+
+\begin{itemize}[leftmargin=*,nosep]
+\item \textbf{$\code{scale} \ge 0$} (the decimal ends in zeros): the
+  mantissa becomes $M\cdot 5^{\,\code{scale}}$ with exponent
+  $\code{scale}$ — exact, because $10^{s} = 5^{s}\cdot 2^{s}$;
+\item \textbf{$\code{scale} < 0$} (a true fraction): $M$ must be
+  divisible by $5^{|\code{scale}|}$, tested with exact
+  \code{rz\_divmod}. A nonzero remainder gives
+  \code{RABIN\_ERR\_INVALID\_ARG}: the header is explicit that
+  ``midpoints are dyadic \ldots\ 0.1 has no exact dyadic
+  representation.''
+\end{itemize}
+
+So \code{"0.5"} ($= 1\cdot 2^{-1}$), \code{"1.25"} ($= 5\cdot
+2^{-2}$), \code{"2.50"} ($= 10\cdot 2^{-2}$), \code{"12.5e-1"} ($=
+5\cdot 2^{-2}$), \code{"-0.75"} ($= -3\cdot 2^{-2}$) parse exactly,
+while \code{"0.1"}, \code{"2.55"}, and \code{"255e-2"} ($= 2.55 =
+51/20$, denominator not a power of two) are rejected with
+\code{RABIN\_ERR\_INVALID\_ARG}. The rule is uniform:
+\code{rb\_set\_str} accepts exactly the decimals whose value is
+dyadic, and rejects the rest loudly rather than rounding them. Note
+the subtlety in \code{"2.50"} versus \code{"2.55"}: both have two
+fractional digits, but the divisibility test is on the \emph{integer}
+$M$ — $250/25 = 10$ is clean, $255/25$ is not. Trailing zeros can
+rescue a decimal ($2.50$ is $2.5$); a genuinely non-dyadic value
+cannot.
+
+\begin{example}
+\code{"0.5"} $= 5\cdot 10^{-1}$: $M = 5$, $\code{scale} = -1$;
+$5/5^1 = 1$ clean $\Rightarrow$ mantissa $1$, exponent $-1$, radius
+$0$ — the exact ball $0.5$, rendered by the library as
+\code{1*2\textasciicircum-1 exact}. \code{"0.1"}: $1/5^1$ leaves remainder $1$ —
+\code{RABIN\_ERR\_INVALID\_ARG}. The way to enclose $0.1$ is the hull:
+\code{rb\_set\_interval} over a covering pair (Proposition~\ref{prop:hull}),
+which produces a dyadic midpoint plus an honest radius.
+\end{example}
+
+\section{\code{rb\_round}: the only lossy primitive}
+
+\begin{definition}[\code{rb\_round}]\label{def:round}
+\code{rb\_round($r$, $a$, prec)} is the API's \emph{only} explicitly
+lossy primitive (\code{include/rb.h}): if $\bitlen(a.m) \le
+\code{prec}$ it is an exact copy; otherwise the midpoint is truncated
+by \code{ball\_truncate} and \textbf{every discarded bit is charged
+into the radius, rounded up}, so the output interval contains the
+input interval. Errors: \code{NULL}; \code{prec == 0} gives
+\code{RABIN\_ERR\_INVALID\_ARG}; a shift beyond
+\code{RB\_MAX\_SHIFT} gives \code{RABIN\_ERR\_OVERFLOW}.
+\end{definition}
+
+Every other ``rounding'' in the library happens \emph{inside}
+\code{ball\_truncate} as part of a larger operation's charge
+accounting. \code{rb\_round} exists so that callers can tighten a ball
+to a requested precision themselves — and so that the constants cache
+can serve a finer cached constant at a coarser requested precision
+(Chapter~\ref{ch:constants}): rounding outward preserves the
+enclosure, and the output stays sized to the request.
+
+\section{Exact scaling: \code{rb\_mul\_2exp} and \code{rb\_div\_2exp}}
+
+Multiplication and division by an exact power of two are the unique
+nontrivial operations that are \emph{completely free} of radius
+growth: both funnel into \code{ball\_shift\_2exp}
+(\code{src/ball/rb.c}), which shifts \emph{both} exponents —
+$e \pm k$ for the midpoint and $r_e \pm k$ for the radius (the radius
+exponent is shifted only when $r_m \neq 0$). Checked \code{int64}
+arithmetic and the exponent-domain test (\code{exp\_in\_range}) apply
+to both; a shift amount beyond \code{INT64\_MAX} or an out-of-range
+resulting exponent gives \code{RABIN\_ERR\_OVERFLOW}.
+
+\begin{proposition}[Scaling preserves the invariant with
+equality]\label{prop:scaling}
+Let $B = (\mu; \rho)$ be a ball and $k \in \mathbb{Z}$. Then
+$2^{k}B := \{2^{k}x : x \in B\}$ is exactly the ball
+$(2^{k}\mu;\, 2^{k}\rho)$, and the master invariant for the scaled
+expression holds with the \emph{same} slack as for $B$:
+\begin{equation}
+\bigl|2^{k}x_{\text{true}} - 2^{k}\mu\bigr|
+  = 2^{k}\bigl|x_{\text{true}} - \mu\bigr| \le 2^{k}\rho.
+\end{equation}
+\end{proposition}
+
+\begin{proof}
+Multiplication by $2^k$ is a bijection of the line scaling all
+distances by $2^k$; the mantissa is untouched, both exponents shift by
+$k$, and the radius scales by the same power of two. The inequality is
+an equality times the input slack.
+\end{proof}
+
+This proposition is why the argument reductions of the transcendentals
+(Chapter~\ref{ch:transcendental}) are exact: \code{rb\_exp} rescales
+its result by $2^{k}$ for free, and \code{rb\_ln} normalizes its input
+by $2^{-k}$ for free — no radius is paid at either step, and the only
+error introduced is the one the series already accounts for.
+
+\begin{remark}[The exact set of exact operations]
+For completeness: the operations that never grow a radius beyond the
+input radii are \code{rb\_neg} (negate the mantissa sign),
+\code{rb\_abs} (clear it), \code{rb\_mul\_2exp},
+\code{rb\_div\_2exp}, and the exact constructors. Everything else pays
+a charge — and that charge is always derived, in the next two
+chapters, from an explicit bounding inequality.
+\end{remark}

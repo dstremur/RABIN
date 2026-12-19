@@ -1,0 +1,187 @@
+% =====================================================================
+\chapter{The Rigor Model}\label{ch:rigor}
+% =====================================================================
+
+This chapter states the contract the library keeps, the architecture of
+its proof, and the three mechanisms — truncation charge, sticky
+computation, and poisoning — that make the contract operational.
+
+\section{The master invariant}
+
+\begin{theorem}[Master invariant]\label{thm:master}
+Let $f$ be any mathematical expression built from the operations of
+the \code{rb\_t} API, and let $B$ be the ball the library returns for
+$f$ evaluated on input balls $B_1,\dots,B_n$ whose exact values are
+$x_1,\dots,x_n$. Then exactly one of the following holds:
+\begin{enumerate}[label=\textbf{(\arabic*)},leftmargin=*]
+\item $f(x_1,\dots,x_n) \in B$ — the exact mathematical value lies in
+  the returned ball (invariant~I5); or
+\item the call returned an error code, and $B$ is the poisoned exact
+  ball $0 \pm 0$.
+\end{enumerate}
+\end{theorem}
+
+The proof architecture is an induction over operations, and it is
+worth stating plainly because every later chapter is an instance of
+it:
+
+\begin{enumerate}[label=\textbf{\arabic*.},leftmargin=*]
+\item \textbf{Exact core.} Every operation first computes the exact
+  mathematical result on integers (\code{rz\_t} arithmetic — sums,
+  products, shifts, integer square roots, exact division with
+  remainder). No hardware rounding mode is involved; the integer layer
+  is exact.
+\item \textbf{One truncation.} The exact result is truncated to the
+  working precision in exactly one place per operation
+  (\code{ball\_truncate}), and the truncation is \emph{charged}: every
+  discarded bit is accounted for in the radius as an exact power of
+  two.
+\item \textbf{Radius propagation.} The input radii are propagated
+  through the operation's bounding inequality (sums for addition, the
+  three-term bound for multiplication, and so on), each step rounded up
+  by the magnitude algebra of Chapter~\ref{ch:magnitude} — which is
+  sound by Lemma~\ref{lem:roundup}.
+\item \textbf{Store.} \code{ball\_store} enforces the exponent domain
+  (I4) and the canonical forms (I1, I2); failure is an overflow error,
+  never a silent wrap.
+\end{enumerate}
+
+The recipe, as \code{BALL.md} states it:
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,node distance=8mm and 11mm,
+    every node/.style={rectangle,rounded corners=1.5pt,draw=black!55,
+                       fill=black!3,inner sep=4pt,align=center},
+    >={Stealth[length=2.2mm]}]
+  \node (a) {exact integer\\computation\\\code{rz\_t}};
+  \node (b) [right=of a] {truncate to\\working bits};
+  \node (c) [right=of b] {charge sticky\\ulp to radius};
+  \node (d) [right=of c] {propagate input\\radii (round up)};
+  \node (e) [right=of d] {\code{ball\_store}\\(exponent domain)};
+  \draw (a) -- (b); \draw (b) -- (c); \draw (c) -- (d); \draw (d) -- (e);
+\end{tikzpicture}
+\caption{The universal recipe. ``Exact'' means the integer layer knows
+  bit-for-bit what the true result is; the only approximation in the
+  entire pipeline is the truncated series tail of the transcendentals,
+  and that is charged too (Chapter~\ref{ch:transcendental}).}
+\label{fig:pipeline}
+\end{figure}
+
+\section{Truncation: the only lossy primitive}
+
+All loss in the midpoint passes through one function,
+\code{ball\_truncate} (\code{src/ball/rb.c}):
+
+\begin{quote}
+\itshape
+\code{ball\_truncate(e\_out, mid, rad, e, prec)}: if
+$\bitlen(\text{mid}) \le \code{prec}$, no-op. Else $s =
+\bitlen(\text{mid}) - \code{prec}$ (with $s > \code{RB\_MAX\_SHIFT}
+= 2^{24}$ reporting \code{RABIN\_ERR\_OVERFLOW}); shift \code{mid}
+right by $s$ toward zero; \textbf{iff sticky}, add one ulp at the new
+LSB to the radius: \code{rad += ulp(e + s)}. The new
+exponent is $e_{\text{out}} = e + s$.
+\end{quote}
+
+\begin{lemma}[Truncation charge]\label{lem:trunc}
+Let $\mu$ be the exact midpoint before truncation and $\mu'$ the
+truncated midpoint at exponent $e' = e + s$. If the truncation is
+inexact (sticky set), then
+$\lvert \mu - \mu' \rvert < 2^{e'} \le$ the amount charged to the
+radius; hence a radius that dominated $\lvert x_{\text{true}} - \mu\rvert$
+before the step still dominates $\lvert x_{\text{true}} - \mu'\rvert$
+after it.
+\end{lemma}
+
+\begin{proof}
+Truncation toward zero moves the midpoint by strictly less than one ulp
+at the new scale: $\lvert\mu - \mu'\rvert < 2^{e'}$. When the move is
+exact (no bits discarded), no charge is needed. When it is inexact,
+exactly one ulp $2^{e'}$ is added to the radius — an \emph{exact}
+power of two, because the pre-truncation computation was exact on
+integers and the library knows bit-for-bit what was thrown away. No
+statistical hand-waving, no ``one ulp maybe''.
+\end{proof}
+
+The sticky flag itself is computed with exact integer round-trip
+(\code{rb\_rshift\_sticky}, \code{src/ball/rb.c}): for the shift $q =
+\lvert a\rvert \gg s$, the sticky is set iff $(q \ll s) \neq
+\lvert a\rvert$. Special cases: $s \ge \bitlen(a)$ collapses the
+mantissa to zero with sticky \emph{certain} (the whole magnitude was
+dropped); $s = 0$ copies. There is no IEEE sticky emulation here — the
+integer layer is exact, so the discarded-bits test is exact.
+
+\section{Domain errors and the poison discipline}
+
+Errors never print; they return codes
+(\code{rabin\_err\_t}):
+
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Code & Value & Raised when \\
+\midrule
+\code{RABIN\_ERR\_NULL\_PTR} & $-1$ & a pointer argument is \code{NULL} \\
+\code{RABIN\_ERR\_OUT\_OF\_MEMORY} & $-2$ & an allocation fails \\
+\code{RABIN\_ERR\_DIV\_BY\_ZERO} & $-3$ & divisor not provably nonzero \\
+\code{RABIN\_ERR\_OVERFLOW} & $-4$ & exponent, shift, or span out of range \\
+\code{RABIN\_ERR\_INVALID\_ARG} & $-5$ & bad arguments, non-dyadic decimal, \\
+ & & domain violation (\code{sqrt} of a negative band, \\
+ & & \code{ln} of a non-positive or too-wide band) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+On \emph{every} error path of a result-producing function, the result
+ball is poisoned to the exact zero ball $0 \pm 0$
+(\code{ball\_poison}, \code{src/ball/rb.c}). The discipline matters: a
+caller who ignores the error code still receives a ball that is
+harmless — the exact zero — rather than a half-written midpoint or a
+stale radius. (One deliberate exception: \code{rb\_inv} does not poison
+on entry, because the result may alias the input, and the input must
+remain readable while its bounds are extracted —
+\code{src/ball/rb\_arith.c}.)
+
+\section{Predicates answer only what is provable}
+
+Every predicate in the API is conservative: results that cannot be
+proven with the exact bound machinery answer \emph{false}
+(\code{src/ball/rb.c}: ``All predicates are conservative''). The
+machinery behind them accumulates bounds \emph{exactly} — no silent
+truncation ever happens in a comparison — but it is bounded by the
+alignment cap
+\begin{equation}
+\code{RB\_MAX\_SPAN} = 2^{20}
+\end{equation}
+bits (\code{src/ball/rb.c}): if comparing two dyadic values would
+require aligning them across more than $2^{20}$ bits of exponent gap,
+the comparison reports \emph{undecidable} rather than spending
+unbounded memory. Undecidability degrades gracefully:
+
+\begin{itemize}[leftmargin=*,nosep]
+\item comparisons (\code{rb\_cmp}) answer \code{RB\_CMP\_UNKNOWN} — a
+  result, not an error;
+\item sign and containment predicates answer \code{false} — they never
+  prove what they cannot decide;
+\item operations that \emph{materialize} a bound
+  (\code{ball\_bound\_rz}, \code{rb\_set\_interval}) report
+  \code{RABIN\_ERR\_OVERFLOW}.
+\end{itemize}
+
+The exact bound machinery itself — the dyadic accumulator, the
+comparison mapping, and the hull computation — is the subject of
+Chapter~\ref{ch:comparison}.
+
+\begin{remark}[No hardware floats in the rigor path]
+It is worth repeating, because it is what distinguishes this layer from
+directed-rounding interval arithmetic \cite{Moo66}: there is no
+\code{float} or \code{double} anywhere in the rigor path, no rounding
+mode is ever set, and every charge is an exact power of two computed
+from integers. The only ``approximation'' in the entire library is the
+truncated Taylor tail of \code{rb\_exp}/\code{rb\_ln} and the truncated
+constant series of Chapter~\ref{ch:constants} — and each of those is
+bounded by a proven inequality and charged into the radius like any
+other loss.
+\end{remark}

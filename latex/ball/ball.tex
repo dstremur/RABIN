@@ -1,0 +1,269 @@
+% =====================================================================
+%  ball.tex --- a mathematical treatise on the ball arithmetic (rb_t)
+%  of the RABIN bignum library.
+%
+%  Build (LuaLaTeX required):
+%      make                % or: lualatex ball.tex   (twice, for the TOC)
+%  Output: ball.pdf
+%
+%  Copyright (C) 2026 Diego Strebel
+%  SPDX-License-Identifier: GPL-3.0-or-later
+% =====================================================================
+\documentclass[11pt,a4paper]{book}
+
+% --- Fonts and math ---------------------------------------------------
+% (amsmath before unicode-math, as the unicode-math docs require;
+%  amssymb is superseded by unicode-math and must NOT be loaded after it)
+\usepackage{fontspec}
+\usepackage{amsmath}
+\usepackage{unicode-math}
+\setmainfont{Latin Modern Roman}
+\setmathfont{Latin Modern Math}
+
+% --- Math and typography ----------------------------------------------
+\usepackage{mathtools}
+\usepackage{amsthm}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xcolor}
+
+% --- Code and captured program output ----------------------------------
+\usepackage{listings}
+
+% --- Diagrams -----------------------------------------------------------
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+
+% --- Callout boxes -------------------------------------------------------
+\usepackage{tcolorbox}
+\tcbuselibrary{skins,breakable}
+
+% --- Hyperlinks (load late) ----------------------------------------------
+\usepackage{hyperref}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!45!black,
+  citecolor=blue!45!black,
+  urlcolor=blue!45!black,
+  pdftitle={Ball Arithmetic in RABIN: a treatise on the rb\_t layer},
+  pdfauthor={Diego Strebel},
+  pdfsubject={rigorous midpoint-radius real arithmetic},
+}
+
+% --- Theorem environments -------------------------------------------------
+\newtheoremstyle{rabindef}
+  {6pt}{6pt}{\itshape}{}{\bfseries}{.}{.5em}{}
+\newtheoremstyle{rabinplain}
+  {6pt}{6pt}{\itshape}{}{\bfseries}{.}{.5em}{}
+\theoremstyle{rabindef}
+\newtheorem{definition}{Definition}[chapter]
+\newtheorem{example}[definition]{Example}
+\newtheorem{remark}[definition]{Remark}
+\newtheorem{convention}[definition]{Convention}
+\theoremstyle{rabinplain}
+\newtheorem{theorem}{Theorem}[chapter]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+
+% --- Notation ---------------------------------------------------------------
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\Ball}{\mathcal{B}}
+\newcommand{\rbt}{\texttt{rb\_t}}
+\newcommand{\rzt}{\texttt{rz\_t}}
+\newcommand{\rqt}{\texttt{rq\_t}}
+\newcommand{\magt}{\texttt{rb\_mag\_t}}
+\newcommand{\bitlen}{\operatorname{bitlen}}
+\newcommand{\ulp}{\operatorname{ulp}}
+\newcommand{\ue}{\operatorname{ue}}
+\DeclareMathOperator{\sign}{sign}
+\newcommand{\acc}{\mathrm{acc}}
+
+% --- Listings styles ----------------------------------------------------------
+\lstdefinestyle{capture}{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  breakatwhitespace=false,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  frame=single,
+  framerule=0.4pt,
+  rulecolor=\color{black!35},
+  backgroundcolor=\color{black!3},
+  xleftmargin=6pt,
+  xrightmargin=2pt,
+  tabsize=4,
+}
+\lstdefinestyle{ccode}{
+  language=C,
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  frame=single,
+  framerule=0.4pt,
+  rulecolor=\color{black!35},
+  backgroundcolor=\color{black!3},
+  xleftmargin=6pt,
+  xrightmargin=2pt,
+  tabsize=2,
+  morecomment=[l]{/*},
+}
+
+% --- Convenience macros --------------------------------------------------------
+% \code works in both text and math mode (many call sites sit inside $...$)
+\newcommand{\code}[1]{\mbox{\ttfamily #1}}
+\newcommand{\fn}[1]{\texttt{#1}}
+
+% --- Listing environments -------------------------------------------------------
+\lstnewenvironment{capture}{\lstset{style=capture}}{}
+\lstnewenvironment{ccode}{\lstset{style=ccode}}{}
+
+\begin{document}
+
+% =====================================================================
+\frontmatter
+% =====================================================================
+
+\begin{titlepage}
+\centering
+\vspace*{2.2cm}
+
+{\Huge\bfseries Ball Arithmetic in RABIN\par}
+\vspace{0.5cm}
+{\LARGE A Treatise on the Rigorous Midpoint--Radius Layer
+\code{rb\_t}\par}
+\vspace{1.6cm}
+
+{\large Diego Strebel\par}
+\vspace{0.3cm}
+{\large December 2026\par}
+
+\vfill
+
+\begin{quote}
+\itshape
+A ball carries a value together with a proof of its own accuracy:
+every result provably contains the exact mathematical value, no matter
+how long a computation runs.
+\end{quote}
+
+\vfill
+
+{\small
+The RABIN bignum library --- \code{include/rb.h}, \code{src/ball/},
+\code{BALL.md}.\\[2pt]
+Typeset with LuaLaTeX{} and Latin Modern.}
+\end{titlepage}
+
+\chapter*{Preface}
+\addcontentsline{toc}{chapter}{Preface}
+
+This treatise documents the ball arithmetic layer (\code{rb\_t}) of the
+RABIN bignum library: a rigorous implementation of
+midpoint--radius arithmetic over the real numbers, built on top of the
+library's exact arbitrary-precision integer core (\code{rz\_t}).
+
+The exposition follows the mathematics, not the source file order.
+Chapter~\ref{ch:representation} fixes the representation and its
+invariants; Chapter~\ref{ch:magnitude} develops the radius-magnitude
+algebra that makes round-up semantics cheap; Chapter~\ref{ch:rigor}
+states the rigor model and its proof architecture;
+Chapters~\ref{ch:comparison}--\ref{ch:arithmetic} treat comparisons,
+construction, and the arithmetic core;
+Chapters~\ref{ch:transcendental} and \ref{ch:constants} cover the
+transcendental functions, the cached mathematical constants, and the
+arithmetic--geometric mean; Chapter~\ref{ch:verification} reports the
+verification suite with its captured output; Chapter~\ref{ch:policy}
+collects the limits, policies, and outlook. Two appendices summarize the
+API and the build.
+
+Every numerical figure quoted in this treatise was produced by the
+library itself (or by the library's own test suite, whose output is
+reproduced verbatim) and can be regenerated with the commands in
+Appendix~\ref{app:usage}. Where a result is a theorem, the bounding
+inequality is stated explicitly; where a result is an implementation
+fact, the enforcing source file is named.
+
+\tableofcontents
+
+% =====================================================================
+\mainmatter
+% =====================================================================
+
+\input{ch01-introduction}
+\input{ch02-representation}
+\input{ch03-magnitude}
+\input{ch04-rigor}
+\input{ch05-comparison}
+\input{ch06-construction}
+\input{ch07-arithmetic}
+\input{ch08-transcendental}
+\input{ch09-constants}
+\input{ch10-verification}
+\input{ch11-policy}
+
+% =====================================================================
+\appendix
+\renewcommand{\thechapter}{\Alph{chapter}}
+% =====================================================================
+
+\input{appA-api}
+\input{appB-usage}
+
+% =====================================================================
+\backmatter
+% =====================================================================
+
+\addcontentsline{toc}{chapter}{References}
+\begin{thebibliography}{9}
+
+\bibitem[johansson2017]{Johansson17}
+F.~Johansson,
+\newblock Arb: Efficient arbitrary-precision midpoint-radius interval
+  arithmetic,
+\newblock {\em IEEE Transactions on Computers} 66(8), 1261--1272 (2017).
+
+\bibitem[rump2010]{Rump10}
+S.~M. Rump,
+\newblock Verification methods: rigorous results using floating-point
+  arithmetic,
+\newblock {\em Acta Numerica} 19, 287--449 (2010).
+  % The "royal road" expression appears as equation (1.3) therein;
+  % the example was constructed by Rump and is discussed at length in
+  % his survey (see also W.~Kahan's cast-award lecture, which quotes
+  % the classic IEEE-754 double result 1.172603940053178e+21).
+
+\bibitem[bbp1997]{BBP97}
+D.~H. Bailey, P.~B. Borwein, and S.~Plouffe,
+\newblock On the rapid computation of various polylogarithmic constants,
+\newblock {\em Mathematics of Computation} 66(218), 903--913 (1997).
+
+\bibitem[salamin1976]{Sal76}
+E.~Salamin,
+\newblock Computation of $\pi$ using arithmetic-geometric mean,
+\newblock {\em Mathematics of Computation} 30(135), 565--570 (1976).
+
+\bibitem[borwein1987]{BB87}
+J.~M. Borwein and P.~B. Borwein,
+\newblock {\em Pi and the AGM: A Study in Analytic Number Theory and
+  Computational Complexity},
+\newblock Wiley (1987).
+
+\bibitem[moore1966]{Moo66}
+R.~E. Moore,
+\newblock {\em Interval Analysis},
+\newblock Prentice-Hall (1966).
+
+\bibitem[rabin]{RABIN}
+The RABIN bignum library: \code{BALL.md} (module documentation),
+\code{include/rb.h} (authoritative API), \code{src/ball/}
+(implementation), \code{tests/test\_ball\_*.c} and
+\code{tests/test\_rump.c} (verification suites).
+
+\end{thebibliography}
+
+\end{document}

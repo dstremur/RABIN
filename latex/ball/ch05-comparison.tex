@@ -1,0 +1,167 @@
+% =====================================================================
+\chapter{Exact Comparison and Relations}\label{ch:comparison}
+% =====================================================================
+
+Every predicate and relation in the ball API reduces to comparing
+\emph{exact dyadic values} — integers times powers of two — with no
+floating-point shortcut anywhere. This chapter develops the comparison
+machinery (\code{src/ball/rb.c}) and derives the API's trichotomy and
+containment semantics from it.
+
+\section{Exact dyadic comparison}
+
+The primitive is \code{ball\_val\_cmp(out, $a$, $e_a$, $b$, $e_b$)},
+which compares the exact values $a\cdot 2^{e_a}$ and $b\cdot 2^{e_b}$
+for integer mantissas:
+
+\begin{enumerate}[leftmargin=*,nosep]
+\item compare signs first — exponents cannot change a sign; different
+  signs decide immediately, and both-zero gives equality;
+\item for equal signs, compare magnitudes and flip the result for two
+  negatives.
+\end{enumerate}
+
+Magnitude comparison (\code{mag\_cmp\_pow2}) has a trick worth
+recording, because it makes the common case allocation-free. Let $lo$
+be the operand with the smaller exponent and $d = e_{hi} - e_{lo} > 0$
+the gap. Since an integer mantissa satisfies
+$\lvert lo\rvert < 2^{\bitlen(lo)}$ and $\lvert hi\rvert \ge 1$:
+
+\begin{equation}
+d \;\ge\; \bitlen(lo)
+\quad\Longrightarrow\quad
+2^{d} \;\ge\; 2^{\bitlen(lo)} \;>\; \lvert lo\rvert,
+\end{equation}
+
+so the high-exponent side wins \emph{without aligning anything} — the
+``free early-win rule''. Only when $d < \bitlen(lo)$ does the code
+shift $hi$ left by $d$; that shift is then bounded by the input sizes,
+so memory use stays proportional to the operands.
+
+\section{The exact bound accumulator}
+
+Ball-level comparisons must accumulate \emph{four} exact dyadic terms
+(two midpoints, two radii). The accumulator \code{bacc\_t} keeps a
+dyadic sum $\mathit{acc}\cdot 2^{\mathit{acc}_e}$ \emph{fully exact}:
+\code{bacc\_add} aligns terms at the lower exponent and adds — the code
+comment is categorical: ``No silent truncation ever happens here.'' The
+only limit is the alignment cap
+$\code{RB\_MAX\_SPAN} = 2^{20}$ bits (Section~\ref{ch:rigor}): a span
+beyond that reports overflow, which comparisons degrade into
+\emph{undecidable} and materializations into
+\code{RABIN\_ERR\_OVERFLOW}.
+
+\section{Ball-bound comparison and the API trichotomy}
+
+\begin{definition}[Ball-bound comparison]\label{def:boundcmp}
+\code{ball\_bound\_cmp(out, $a$, $s_a$, $b$, $s_b$)} accumulates
+exactly
+\begin{equation}
+\mathit{acc}
+  = \bigl(a.m\cdot 2^{a.e} + s_a\, a.r_m\, 2^{a.r_e}\bigr)
+  - \bigl(b.m\cdot 2^{b.e} + s_b\, b.r_m\, 2^{b.r_e}\bigr),
+\end{equation}
+with side $-1$ selecting the \emph{lower} bound ($\mu - \rho$) and side
+$+1$ the \emph{upper} bound ($\mu + \rho$). The result is
+$-1$, $0$, or $+1$ — or \textbf{$2$}, meaning \emph{undecidable} within
+the span limit.
+\end{definition}
+
+\code{ball\_bound\_sign($a$, side)} is the special case against the
+exact zero ball, and it drives every sign predicate. The API mapping is
+then mechanical:
+
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Predicate & Defined by & Undecidable answers \\
+\midrule
+\code{rb\_contains\_zero} & $\sign(lo) \le 0 \wedge \sign(hi) \ge 0$ & \code{false} \\
+\code{rb\_excludes\_zero} & $\sign(lo) = 1 \vee \sign(hi) = -1$ & \code{false} \\
+\code{rb\_is\_pos} & $\sign(lo) = 1$ & \code{false} \\
+\code{rb\_is\_nonneg} & $\sign(lo) \in \{0,1\}$ & \code{false} \\
+\code{rb\_is\_neg} & $\sign(hi) = -1$ & \code{false} \\
+\code{rb\_is\_nonpos} & $\sign(hi) \in \{0,-1\}$ & \code{false} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{definition}[Containment and intersection]
+\code{rb\_contains($a$, $b$)} ($a \supseteq b$) asks
+$\mathit{cmp}(b.lo, a.lo) \ge 0 \wedge \mathit{cmp}(b.hi, a.hi) \le 0$;
+\code{rb\_intersects($a$, $b$)} asks
+$\mathit{cmp}(a.lo, b.hi) \le 0 \wedge \mathit{cmp}(b.lo, a.hi) \le 0$
+— closed-interval semantics: touching counts as intersecting. Both
+answer \code{false} on undecidable. \code{rb\_equal($a$, $b$)} requires
+\emph{both} balls exact ($r_m = 0$) and then compares the dyadic
+midpoints exactly; equality of non-exact balls is never reported.
+\end{definition}
+
+The ordering relation \code{rb\_cmp} maps
+Definition~\ref{def:boundcmp} onto the API trichotomy
+\code{rb\_cmp\_t} in four steps:
+
+\begin{enumerate}[leftmargin=*,nosep]
+\item \code{ball\_bound\_cmp($a$, $+1$, $b$, $-1$) $= -1$} — the
+  \emph{upper} bound of $a$ lies below the \emph{lower} bound of $b$,
+  so every element of $a$ is below every element of $b$:
+  \code{RB\_CMP\_LESS}.
+\item \code{ball\_bound\_cmp($a$, $-1$, $b$, $+1$) $= +1$}: symmetric,
+  \code{RB\_CMP\_GREATER}.
+\item Otherwise the bands overlap or touch. If \emph{both} balls are
+  exact, \code{ball\_val\_cmp} of the midpoints decides; a zero result
+  is \code{RB\_CMP\_EQUAL}.
+\item Everything else is \code{RB\_CMP\_UNKNOWN}.
+\end{enumerate}
+
+Two deliberate strictnesses are worth naming. First,
+\code{RB\_CMP\_EQUAL} \emph{only} ever means two exact, identical
+balls — a tight inexact ball equal in value to another is
+\code{UNKNOWN}, never \code{EQUAL}. Second, \code{UNKNOWN} is a
+\emph{result}, not an error: the caller asked a question the bands
+cannot answer, and the honest answer is ``cannot decide''.
+
+\section{The interval hull: \code{rb\_set\_interval}}\label{sec:hull}
+
+The hull computation is the one place where the library must
+\emph{materialize} bounds, and it is the gateway for enclosing
+arbitrary reals (Chapter~\ref{ch:construction}). Given balls $lo$ and
+$hi$ and a precision \code{prec}, the result is the smallest ball
+within one ulp at \code{prec} covering $[\,lo.lo,\ hi.hi\,]$ — note
+that the covering interval \emph{includes the input radii}: the target
+is the extension $[\,lo - \rho_{lo},\; hi + \rho_{hi}\,]$.
+
+\begin{proposition}[Hull computation]\label{prop:hull}
+\code{rb\_set\_interval} (\code{src/ball/rb.c}) proceeds:
+\begin{enumerate}[label=\textbf{(\arabic*)},leftmargin=*]
+\item materialize the exact integer bounds
+  $L\cdot 2^{e_L} = lo - \rho_{lo}$ and $H\cdot 2^{e_H} = hi + \rho_{hi}$
+  via \code{ball\_bound\_rz} (span overflow:
+  \code{RABIN\_ERR\_OVERFLOW});
+\item domain check: provably $hi < lo$ (i.e.\ $H < L$) gives
+  \code{RABIN\_ERR\_INVALID\_ARG};
+\item accumulate $S = L + H$ and $D = H - L$ \emph{exactly} with the
+  \code{bacc\_t} accumulator, each at its own scale;
+\item half-width: $\rho = \lceil D\cdot 2^{e_D}/2\rceil$ — computed as
+  \code{rb\_mag\_from\_rz\_up($D$, $e_D$)} then
+  \code{rb\_mag\_mul\_2exp($-1$)}, the code comment reading
+  ``$\ge (H-L)/2$'';
+\item midpoint: $S\cdot 2^{e_S}$ is the \emph{doubled} midpoint; the
+  final exponent $e = e_S - 1$ halves the integer mantissa
+  \emph{exactly} — decrementing the exponent by one divides an integer
+  mantissa by two without remainder loss in the dyadic representation;
+\item \code{ball\_truncate} to \code{prec} charges any sticky ulp to
+  the radius; \code{ball\_store} finalizes.
+\end{enumerate}
+The output therefore contains the input hull: the half-width is a
+round-up and the truncation adds ulp charges.
+\end{proposition}
+
+\begin{example}
+Enclosing the decimal $0.1$ — which has no exact dyadic midpoint
+representation (Chapter~\ref{ch:construction}) — is done by giving a
+hull that covers it, e.g.\ the exact balls $0$ and $1/10$'s enclosing
+interval; the result is a ball whose midpoint is dyadic, whose radius
+carries the rounding, and whose enclosure of $0.1$ is proven.
+\end{example}

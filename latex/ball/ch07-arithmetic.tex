@@ -1,0 +1,286 @@
+% =====================================================================
+\chapter{The Arithmetic Core}\label{ch:arithmetic}
+% =====================================================================
+
+This chapter derives the radius bound of every arithmetic operation in
+\code{src/ball/rb\_arith.c}. The local guard
+\code{RB\_ARITH\_MAX\_SHIFT} $= 2^{24}$ caps every driven shift, and
+the absorption threshold is \code{RB\_ABSORB\_GAP} $= 80$; both mirror
+the library-wide caps of Chapter~\ref{ch:policy}.
+
+\section{Addition and subtraction: sums of radii, and absorption}
+
+Addition is the easiest case: the true value of $a + b$ differs from
+the sum of the midpoints by at most the sum of the radii. The core
+(\code{ball\_add\_core}) seeds the radius as
+$\rho = \rho_a + \rho_b$ (one rounded-up addition — ``input radii
+always sum''), computes the midpoint, truncates to \code{prec} with
+the sticky charge of Lemma~\ref{lem:trunc}, and stores. When both
+inputs are exact and no truncation is needed, the output is exact.
+
+The interesting machinery is the \emph{absorption rule}, which keeps
+addition allocation-bounded when the operands differ enormously in
+scale. Let $\ue_a = e_a + \bitlen(a.m)$ and $\ue_b$ be the proven upper
+exponents of the two midpoints (Section~\ref{ch:representation}). If
+
+\begin{equation}
+\ue_a \;\le\; \ue_b - \code{prec} - 80,
+\label{eq:absorb}
+\end{equation}
+then $a$'s mantissa is \emph{not aligned into the mantissa sum at
+all}. Instead its entire proven bound is folded into the radius:
+$m_a \gets \code{rb\_mag\_from\_rz\_up}(a.m, e_a) \ge |\mu_a|$, and
+$\rho \mathrel{+}= m_a$, $\rho \mathrel{+}= \rho_a$ (two rounded-up
+additions); $b$'s mantissa becomes the result mantissa. Symmetrically
+for $\ue_b \le \ue_a - \code{prec} - 80$.
+
+\begin{proposition}[Absorption soundness and cost]
+Under \eqref{eq:absorb}, the absorbed contribution is bounded by
+\begin{equation}
+|x_a| \;\le\; |\mu_a| + \rho_a \;\le\; m_a + \rho_a,
+\end{equation}
+and both terms are charged to the radius with round-up; the master
+invariant is preserved. The benefit is structural: without absorption,
+the mantissa alignment shift for \eqref{eq:absorb} would grow with the
+exponent gap (unbounded memory); with it, every alignment shift is
+bounded by $\code{prec} + 80 + \bitlen(\text{other})$. This is what
+makes iterative ball algorithms — the AGM of
+Chapter~\ref{ch:constants}, series summation — allocation- and
+time-bounded under extreme input scaling. The cost is the absorbed
+addend's whole magnitude (plus its radius, counted twice): conservative
+and rigorous, and harmless to output accuracy because the absorbed term
+is below $2^{\ue_b - \code{prec} - 80}$, i.e.\ negligible relative to
+the dominant scale by construction.
+\end{proposition}
+
+Otherwise the mantissa sum is computed exactly: both mantissas are
+aligned at $e_{\min} = \min(e_a, e_b)$ by \emph{left} shifts only
+(exact, no error), summed with \code{rz\_add}, and the exponent stays
+$e_{\min}$. \code{rb\_sub} negates $b$'s mantissa into a thread-local
+scratch and calls the same core — the radius is unsigned and
+unchanged by negation.
+
+\section{Multiplication: the three-term bound}
+
+Let $a_{\text{true}} = \mu_a + \delta_a$ with $|\delta_a| \le \rho_a$
+(and likewise for $b$). Expanding the product:
+\begin{equation}
+a_{\text{true}}\, b_{\text{true}}
+  = \mu_a \mu_b
+  + \underbrace{\delta_a \mu_b + \delta_b \mu_a + \delta_a \delta_b}_{\text{error terms}}.
+\end{equation}
+Bounding each term by a magnitude product gives the inequality the
+code comment states verbatim:
+\begin{equation}
+\bigl|a\,b - \mu_a\mu_b\bigr|
+  \;\le\; |\mu_a|\,\rho_b \;+\; |\mu_b|\,\rho_a \;+\; \rho_a\rho_b.
+\label{eq:mulbound}
+\end{equation}
+
+\code{rb\_mul} (\code{src/ball/rb\_arith.c}) implements \eqref{eq:mulbound}
+literally:
+
+\begin{enumerate}[leftmargin=*,nosep]
+\item $|\mu_a| = |a.m|\cdot 2^{e_a}$ and $|\mu_b|$ as
+  \code{rb\_mag\_t} magnitudes (round-up conversion);
+\item the three products $|\mu_a|\rho_b$, $|\mu_b|\rho_a$,
+  $\rho_a\rho_b$, each a rounded-up \code{rb\_mag\_mul\_up};
+\item their sum with two rounded-up additions — the radius;
+\item the midpoint product \emph{exact}: \code{rz\_mul},
+  $e = e_a + e_b$ (clamped);
+\item \code{ball\_truncate} to \code{prec} (sticky charge) and
+  \code{ball\_store}.
+\end{enumerate}
+
+\begin{corollary}
+\code{rb\_sqr($a$)} $= $ \code{rb\_mul($a$, $a$)}: the same bound with
+$\rho_a = \rho_b$, the two cross terms equal — there is no specialized
+squaring algorithm, and none is needed. When both inputs are exact,
+all three error terms vanish and the product is exact up to the
+truncation charge.
+\end{corollary}
+
+\section{Inverse: the scaled-numerator trick}\label{sec:inv}
+
+Inverse is the most subtle operation in the layer, because the natural
+algorithm — invert the exact bounds of the input — runs into a scaling
+trap. \code{ball\_inv\_core} (\code{src/ball/rb\_arith.c}) solves it
+exactly.
+
+\textbf{Precondition.} The ball must provably exclude zero
+(\code{ball\_bound\_sign} on both sides); otherwise
+\code{RABIN\_ERR\_DIV\_BY\_ZERO} and poison. (The routine deliberately
+does not poison on entry: the result may alias the input, which must
+remain readable while its bounds are extracted.)
+
+\textbf{Sign normalization.} If the whole ball is negative, the
+mantissa is negated so that the lower bound $L > 0$; the computation
+proceeds on $1/|a|$ and the result is re-negated at the end. Since
+$1/x$ is monotone on a sign-constant interval,
+\begin{equation}
+\frac{1}{a} \;\subseteq\; \Bigl[\frac{1}{H},\, \frac{1}{L}\Bigr],
+\label{eq:invmono}
+\end{equation}
+where $L\cdot 2^{e_L}$ and $H\cdot 2^{e_H}$ are the exact integer
+bounds of the normalized ball (\code{ball\_bound\_rz}).
+
+\textbf{The trap.} $L$ and $H$ are arbitrary dyadic integers: their
+exponents may be very negative, and a fixed-scale numerator $P$ would
+carry too few significant bits in the quotients $P/L$, $P/H$ — the
+reciprocal's precision would depend on the input's scaling, not on the
+requested precision.
+
+\textbf{The fix.} Scale the numerator by the bound magnitudes themselves:
+\begin{equation}
+P = 2^{W}, \qquad W = w + \max\bigl(\bitlen(L),\, \bitlen(H)\bigr),
+\label{eq:scalednum}
+\end{equation}
+with $w = \code{prec} + g(\code{prec})$ the working precision. Then —
+the code's own words — ``the quotients $P/L$, $P/H$ always carry
+$\sim w$ bits of reciprocal regardless of the bounds' scaling''. The
+two quotients are taken in the enclosing directions:
+\begin{equation}
+Q_L = \bigl\lceil P/L \bigr\rceil
+  \;\Rightarrow\; \frac{1}{L} \le Q_L\, 2^{-W-e_L},
+\qquad
+Q_H = \bigl\lfloor P/H \bigr\rfloor
+  \;\Rightarrow\; \frac{1}{H} \ge Q_H\, 2^{-W-e_H},
+\end{equation}
+with the exact enclosing inequalities $(Q_L - 1)\cdot 2^{s} < 1/L$ and
+$(Q_H + 1)\cdot 2^{s} > 1/H$ at the common scale
+$s = \min(-W-e_L,\, -W-e_H)$. Both quotients are then aligned at $s$
+by \emph{left} shifts only — exact, no additional error — and the
+midpoint and radius are extracted by bisection:
+\begin{align}
+\mu &= \Bigl\lfloor \frac{Q_L + Q_H}{2} \Bigr\rfloor \cdot 2^{s},
+\label{eq:invmid}\\
+\rho &\ge \Bigl( \Bigl\lfloor \frac{Q_L - Q_H}{2} \Bigr\rfloor + 1
+        \Bigr) \cdot 2^{s}.
+\label{eq:invrad}
+\end{align}
+The $+1$ in \eqref{eq:invrad} covers both flooring steps: the midpoint
+floor, and the fact that $Q_L - \mu$ and $\mu - Q_H$ can each exceed
+$\lfloor (Q_L-Q_H)/2 \rfloor$ by at most one unit. The radius is
+materialized via \code{rb\_mag\_from\_rz\_up}, the midpoint truncated
+to \code{prec} with the sticky charge, and the ball stored (re-negated
+if the input was negative).
+
+\begin{remark}
+Equations \eqref{eq:scalednum}--\eqref{eq:invrad} are the standard
+``normalize before dividing'' argument, made exact: the numerator is
+scaled so that the \emph{quotient} carries the working precision, not
+the operands. The ceil/floor pair makes the enclosure rigorous in both
+directions, and every unit of slack is an integer $+1$, never a
+floating-point fudge.
+\end{remark}
+
+\section{Division}
+
+\code{rb\_div($a$, $b$)} $= $ \code{rb\_mul($a$, $1/b$)}, where the
+inverse is computed at the boosted working precision
+$t = \code{prec} + g(\code{prec})$ (capped at $2^{24}$) and the final
+multiplication truncates down to \code{prec}. The guard bits are
+exactly what makes this safe: the inverse's radius — of order
+$2^{s-t}$ at its scale — is absorbed by the final multiply's
+truncation charge, so the output's certified accuracy is governed by
+\code{prec}, not by the intermediate. Domain: $b$ must exclude zero,
+else \code{RABIN\_ERR\_DIV\_BY\_ZERO} and poison.
+
+\section{Square root: integer brackets, no Newton}
+
+\code{rb\_sqrt} (\code{src/ball/rb\_arith.c}) is built entirely from
+exact integer square roots and explicit charges — there is no Newton
+iteration anywhere.
+
+\textbf{Precondition.} \code{rb\_is\_nonneg($a$)}, else
+\code{RABIN\_ERR\_INVALID\_ARG} and poison. If the upper bound is
+zero, the ball is the exact zero ball and the result is exactly $0$ —
+the $\sqrt{0}$ cancellation case, handled without any charge.
+
+\textbf{Scale choice.} With exact bounds
+$L\cdot 2^{e_L} \le a \le H\cdot 2^{e_H}$ (both $\ge 0$) and working
+bits $t = \code{prec} + g(\code{prec})$ (capped), the code sets
+\begin{equation}
+k \;=\; t - \Bigl\lceil \frac{\ue_H + 1}{2} \Bigr\rceil,
+\qquad \ue_H = e_H + \bitlen(H),
+\end{equation}
+so that — the comment's justification — ``the total materialization
+shift $e_H + 2k$ is then bounded by $\sim 2t$, independent of how large
+$|e_H|$ is''. This is the trick that keeps integer materialization
+bounded for wildly scaled inputs; $k$ may be negative (scaling down).
+
+\textbf{The bracket.} The bounds are scaled to integers
+$S_H = H\cdot 2^{e_H + 2k}$, $S_L = L\cdot 2^{e_L + 2k}$ (right shifts
+beyond the bit-length collapse exactly to zero), and flooring before
+the root is legitimate because
+$\lfloor\sqrt{\lfloor x\rfloor}\rfloor = \lfloor\sqrt{x}\rfloor$. The
+integer square root \code{rz\_isqrt} (exact floor square root,
+implemented in the \code{rz} layer as a Heron-method wrapper,
+$O(n^2 \log n)$) yields the enclosure — the code states it as
+\begin{equation}
+\sqrt{x} \;\in\; \bigl[\, S_L\cdot 2^{-k},\; (S_H + 1)\cdot 2^{-k} \,],
+\label{eq:sqrtbracket}
+\end{equation}
+the $+1$ absorbing the integer-square-root floor, by monotonicity of
+$\sqrt{\cdot}$ on the integers. The midpoint and radius are then
+\begin{align}
+\mu &= \Bigl\lfloor \frac{S_L + S_H}{2} \Bigr\rfloor\cdot 2^{-k},
+&
+\rho &\ge \Bigl( \Bigl\lfloor \frac{S_H - S_L}{2} \Bigr\rfloor + 2
+        \Bigr)\cdot 2^{-k},
+\end{align}
+the $+2$ covering, per the comment, ``sqrt flooring and midpoint
+truncation'' — one unit for the \code{isqrt} $+1$ of
+\eqref{eq:sqrtbracket}, one for the \code{ball\_truncate} sticky ulp.
+Radius materialization, truncation to \code{prec}, and store finish the
+operation.
+
+\begin{remark}
+The price of this simplicity is one bisection-level of precision per
+bracket relative to a Newton-refined root — and that price is exactly
+what the guard bits $g(\code{prec})$ recover. The benefit is that the
+enclosure \eqref{eq:sqrtbracket} needs no refinement analysis at all:
+it is a property of the integer floor square root, provable in two
+lines.
+\end{remark}
+
+\section{Integer powers}
+
+\code{rb\_pow\_u64($a$, $k$, prec)}: $k = 0$ gives the exact ball
+$1$; $k = 1$ gives \code{rb\_round($a$, prec)}. Otherwise binary
+square-and-multiply \emph{on balls}: the base is first rounded to the
+working precision
+\begin{equation}
+t = \code{prec} + g(\code{prec}) + \bitlen(k),
+\end{equation}
+the $\bitlen(k)$ term being exactly the chain length — at most
+$2\,\bitlen(k)$ chained multiplications, each of which can leak one
+guard-worth of radius. The loop multiplies the accumulator on set bits
+and squares the base otherwise; a final \code{rb\_round} to
+\code{prec} charges the last ulp. Every operation inside is an
+inclusion, so the result provably contains $a^k$. Errors:
+\code{NULL}; \code{prec == 0}; $t > 2^{24}$ giving
+\code{RABIN\_ERR\_OVERFLOW}.
+
+\section{Summary of charges}
+
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Operation & Radius bound & Exact when \\
+\midrule
+\code{rb\_add/sub} & $\rho_a + \rho_b$ (+ absorption charges) + sticky &
+  both exact, no truncation \\
+\code{rb\_mul/sqr} & $|\mu_a|\rho_b + |\mu_b|\rho_a + \rho_a\rho_b$ + sticky &
+  both exact, no truncation \\
+\code{rb\_inv} & ceil/floor bracket + $1$ + sticky (at $w = \code{prec}+g$) &
+  never fully exact in general \\
+\code{rb\_div} & via guarded inverse + multiply & --- \\
+\code{rb\_sqrt} & $+1$ (isqrt floor) $+2$ (floor + truncation) + sticky &
+  exact zero fast path \\
+\code{rb\_pow\_u64} & chained guarded multiplies + final round &
+  $k = 0$; exact powers of two fast path \\
+\bottomrule
+\end{tabular}
+\end{center}

@@ -1,0 +1,174 @@
+% =====================================================================
+\chapter{Limits and Policy}\label{ch:policy}
+% =====================================================================
+
+This chapter collects everything that bounds the layer: the cap table,
+the error semantics a caller must respect, the certified decimal
+printer, the performance envelope, the thread-safety policy, and the
+roadmap. None of it is hidden from the reader of \code{include/rb.h} —
+the point of a treatise is to say \emph{why} each bound exists.
+
+\section{The cap table}
+
+Every constant below is enforced in code; the rationale column is the
+design reason, not an afterthought.
+
+\begin{center}
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Constant & Value & Enforced in & Rationale \\
+\midrule
+\code{RB\_EXP\_MIN/MAX} & $\mp 2^{53}$ & \code{ball\_store} &
+  exponent domain (invariant I4); overflow is reported, never wrapped \\
+\code{RB\_MAX\_SPAN} & $2^{20}$ & comparisons, hull &
+  alignment memory bound for exact bound accumulation \\
+\code{RB\_MAX\_SHIFT} & $2^{24}$ & \code{ball\_truncate},
+  \code{rb\_round} &
+  truncation shift cap; beyond it, \code{OVERFLOW} \\
+\code{RB\_ARITH\_MAX\_SHIFT} & $2^{24}$ & \code{rb\_arith.c} &
+  same, for the arithmetic-local shifts \\
+\code{RB\_ABSORB\_GAP} & $80$ & addition &
+  exponent-gap threshold for absorbing an addend into the radius \\
+\code{TRSC\_K\_MAX} & $2^{24}$ & \code{rb\_exp}/\code{rb\_ln} &
+  reduction-exponent cap; keeps shift arithmetic inside \code{int64} \\
+\code{TRSC\_MAX\_PREC} & $2^{16}$ & \code{rb\_exp}/\code{rb\_ln} &
+  ``every accepted call bounded to worst-case seconds'' \\
+series term caps & $w/2 + 128$, $2w + 64$ & \code{rb\_exp}/\code{rb\_ln} &
+  provable term-count bounds under $|y|<1$, $|z|<3/4$ \\
+\code{RB\_CONST\_MAX\_PREC} & $2^{40}$ & $\pi$, $\ln 2$, $e$ &
+  cache working-scale ceiling \\
+\code{RB\_GAMMA\_MAX\_W} & $280$ & $\gamma$ &
+  Stieltjes remainder pins accuracy near $230$--$234$ bits \\
+\code{RB\_GAMMA\_N\_BITS} & $13$ & $\gamma$ &
+  Euler--Maclaurin order $N = 2^{13}$ \\
+\code{RB\_DEC\_MAX\_DIGITS} & $4096$ & certified printer &
+  decimal-digit cap of \code{rb\_to\_dec\_string} \\
+\code{RB\_DEC\_MAX\_BITS} & $2^{24}$ & certified printer &
+  input-bit cap of the decimal printer \\
+\code{RB\_MAG\_MAX\_EXP} & $\pm\code{INT64\_MAX}$ & magnitude algebra &
+  exponent saturation: ``beyond everything,'' still conservative \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Error semantics: what a caller must know}
+
+Three rules govern every call, and they are worth memorizing:
+
+\begin{enumerate}[label=\textbf{\arabic*.},leftmargin=*]
+\item \textbf{Check the code.} A nonzero \code{rabin\_err\_t} means
+  the operation refused. The result is poisoned to the exact zero ball
+  $0 \pm 0$ — safe to use, wrong to trust. (One deliberate exception:
+  \code{rb\_inv} does not poison on entry, so that aliased inputs
+  remain readable while their bounds are extracted.)
+\item \textbf{Undecidable is not an error.} \code{rb\_cmp} returning
+  \code{RB\_CMP\_UNKNOWN} (value $2$) is a \emph{result}: the bands
+  overlap or the alignment exceeds \code{RB\_MAX\_SPAN}, and no proof
+  exists. Predicates answer \code{false} in the same situations. Code
+  that needs a decision must widen precision or restructure, not
+  reinterpret \code{UNKNOWN} as a boolean.
+\item \textbf{Refusal is the contract.} \code{DIV\_BY\_ZERO} from a
+  band that \emph{contains} zero, \code{INVALID\_ARG} from a band too
+  wide for a bounded series, \code{OVERFLOW} from an exponent domain:
+  these are the ball doing its job. The alternative — guessing a value
+  inside an interval that straddles a singularity — is exactly the
+  failure mode this layer exists to prevent
+  (Chapter~\ref{ch:verification}, Muller).
+\end{enumerate}
+
+\section{Certified decimal output}
+
+\code{rb\_get\_decimal} (with \code{RB\_DEC\_MAX\_DIGITS} $= 4096$
+digits and input cap \code{RB\_DEC\_MAX\_BITS} $= 2^{24}$) is the only
+output path that renders decimals — and it renders them with the
+\emph{certified} suffix \code{"+/- <1e-k"}: the rendered decimal is
+the midpoint \emph{floored} to the derived digit count, and the true
+value provably lies within $10^{-k}$ of it (radius plus the discarded
+fraction of the midpoint, so the strict ``<'' holds). The printer never
+prints a digit it cannot support: the captured outputs of
+Chapters~\ref{ch:verification}--\ref{ch:constants}
+are exactly this path, and every \code{"+/- <1e-k"} bound in them is
+proved, not estimated. Exact balls render as
+\code{m*2\textasciicircum e exact} (\code{1*2\textasciicircum-1 exact}), because for them a decimal
+would be a \emph{lie by approximation} where an exact dyadic form is
+available.
+
+The internal raw form \code{"m*2\textasciicircum e +/- rm*2\textasciicircum re"} is what the stress
+and debug paths print; it is exact by construction and shows the
+radius as stored, which is why the treatise quotes it whenever the
+radius itself is the object of study (AGM, absorption, Muller).
+
+\section{Performance envelope}
+
+The performance claims of \code{BALL.md} are architectural, and they
+fall out of the design:
+
+\begin{itemize}[leftmargin=*,nosep]
+\item \textbf{Exact operands stay exact.} The \code{rm == 0} fast
+  paths mean integer-heavy workflows — the Rump ladder's low rungs,
+  exact algebraic identities — run at integer cost with zero radius
+  bookkeeping.
+\item \textbf{Constant-time misalignment.} The half-ulp absorption
+  rule (Chapter~\ref{ch:magnitude}) and the addition absorption rule
+  (Chapter~\ref{ch:arithmetic}) bound every alignment shift by
+  \code{prec} $+ 80 + \bitlen(\cdot)$: no operand pairing can ever
+  force an unbounded shift.
+\item \textbf{Bounded working precision.} The guard-bit function
+  $g(p) = \lfloor\log_2 p\rfloor + 11$ grows logarithmically, and the
+  cap table bounds every series; the worst-case accepted call is
+  bounded to seconds (\code{TRSC\_MAX\_PREC}), and requests beyond
+  every cap are rejected, never hung on.
+\item \textbf{No allocation in the radius algebra.} The
+  \code{rb\_mag\_t} operations are pure 64/128-bit integer arithmetic;
+  only midpoint growth allocates, exactly as \code{rz\_t} would.
+\end{itemize}
+
+\section{Thread safety and lifecycle}
+
+\begin{itemize}[leftmargin=*,nosep]
+\item Ball values are ordinary structs: \code{rb\_init}/\code{rb\_clear}
+  per thread, no globals except the constants cache.
+\item The constants cache (Section~\ref{sec:cache}) is \textbf{not
+  thread-safe}: concurrent first access to the same constant is a race.
+  Either initialize it once before threads start (call
+  \code{rb\_set\_pi}/\code{rb\_set\_ln2}/\code{rb\_set\_e}/\code{rb\_set\_gamma}
+  at startup) or serialize access. \code{rb\_clear\_constants()} frees
+  the cache; zero-initialized slots are safe to \code{rb\_clear()}
+  unconditionally.
+\item The aliasing contract is real and tested: $r = a$ or $r = b$ is
+  safe for every operation (Chapter~\ref{ch:verification}, suite~4),
+  enforced by thread-local scratch copies and the
+  \code{rb\_inv} no-poison-on-entry rule.
+\end{itemize}
+
+\section{Outlook}
+
+Phase~8 of \code{PLAN.md} is complete with this layer; the roadmap
+items that the ball design makes natural:
+
+\begin{description}[leftmargin=0pt,style=sameline]
+\item[Binary-splitting $\gamma$.] The $230$--$234$-bit ceiling of
+  Section~\ref{ch:constants} is a property of the fixed-order
+  Euler--Maclaurin remainder, not of the machinery; binary splitting
+  of the defining series removes it.
+\item[Trigonometric functions.] The architecture of
+  Chapter~\ref{ch:transcendental} extends verbatim: reduce modulo a
+  certified $\pi/2$ or $\tau$, discharge $|y| < 1$, charge the tail.
+\item[Complex balls and matrices.] The ball layer is the certified
+  foundation for \code{rmatq} and complex extensions; the inclusion
+  proofs carry over componentwise.
+\item[Directed-rounding cross-checks.] Independent verification of
+  the ball layer against Arb-style outward rounding is a natural
+  external check — the library's own oracles (\code{rq\_t} exact
+  rationals, published decimals) already play this role internally.
+\end{description}
+
+\section{A closing remark}
+
+The ball layer's philosophy fits in one sentence, and it is the
+sentence on the title page: \emph{a ball carries a value together with
+a proof of its own accuracy}. Rump's polynomial, Muller's recurrence,
+the Ramanujan separation, the honest $\gamma$ ceiling — every captured
+output of Chapter~\ref{ch:verification} is the same sentence
+enforced: enclose or refuse, and never, not once, lie.

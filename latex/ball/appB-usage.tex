@@ -1,0 +1,104 @@
+% =====================================================================
+\chapter{Build and Usage}\label{app:usage}
+% =====================================================================
+
+\section{Building the library}
+
+From the repository root:
+
+\begin{capture}
+make                    # static lib build/libbignum.a + demo build/bignum
+make test_quick         # dependency-free suite subset (mirrors CI)
+make test_rump          # the torture suite of Chapter 10
+make test-san TEST=test_ball_fuzz   # ASan+UBSan, single suite
+make test-valgrind TEST=test_ball_stress
+\end{capture}
+
+The library links with zero external dependencies; the ball layer needs
+only \code{nasm} (for the assembler kernels of the \code{rz} core) and
+a C11 compiler.
+
+\section{A first program}
+
+\begin{ccode}
+#include <stdio.h>
+#include "rb.h"
+
+static char buf[512];
+
+int main(void)
+{
+  rb_t x, two;
+  rb_init_multi(&x, &two, NULL);
+
+  rb_set_u64(&two, 2);
+  rb_sqrt(&x, &two, 64);          /* sqrt(2) at 64 bits */
+  rb_get_decimal(&x, buf, sizeof buf);
+  printf("%s\n", buf);            /* certified decimal rendering */
+  printf("acc = %" PRId64 " bits\n",
+         (int64_t)rb_rel_accuracy_bits(&x));
+
+  rb_clear_constants();           /* free the constants cache */
+  rb_clear_multi(&x, &two, NULL);
+  return 0;
+}
+\end{ccode}
+
+Compile against the static library:
+
+\begin{capture}
+cc -O2 -std=c11 -I include first.c build/libbignum.a -lm -o first
+\end{capture}
+
+\section{Regenerating every figure in this treatise}
+
+Two programs ship with this treatise and reproduce \emph{all} captured
+outputs quoted in Chapters~\ref{ch:verification}--\ref{ch:constants}
+(no number in this document is hand-written):
+
+\begin{description}[leftmargin=0pt,style=sameline]
+\item[\code{treatise\_demo.c}] The certified examples: the
+  $\sqrt{2}$ precision ladder, Rump containment at 64/256/1024 bits,
+  the $1 + 2^{-8192} - 1$ absorption ball in raw form, the constants
+  $\pi$, $e$, $\ln 2$ at 128 bits and $\gamma$ at the honest 231-bit
+  ceiling, $\exp(1)$ and $\ln(2)$ at 256 bits with the
+  \code{exp(1) - e} cross-check, the AGM$(1,\sqrt2)$ bracket at 64 and
+  256 bits, and the four honest refusals of
+  Section~\ref{ch:verification}.
+\item[\code{muller\_trace.c}] The instrumented Muller recurrence of
+  Chapter~\ref{ch:verification}, Section 6: the per-step certified
+  accuracy at 128 bits and the honest \code{DIV\_BY\_ZERO} refusal at
+  step 28.
+\end{description}
+
+\begin{capture}
+# from the repository root
+make                                     # build/libbignum.a
+cc -O2 -std=c11 -I include \
+   -o /tmp/treatise_demo latex/ball/treatise_demo.c build/libbignum.a -lm
+/tmp/treatise_demo
+
+cc -O2 -std=c11 -I include \
+   -o /tmp/muller_trace latex/ball/muller_trace.c build/libbignum.a -lm
+/tmp/muller_trace
+\end{capture}
+
+The torture-suite output of Chapter~\ref{ch:verification} comes from
+the repository's own suite:
+
+\begin{capture}
+make test_rump
+\end{capture}
+
+\section{Typesetting this treatise}
+
+The document requires LuaLaTeX (Latin Modern Roman + Latin Modern Math
+via \code{fontspec}/\code{unicode-math}) and a reasonably complete TeX
+distribution (amsmath, mathtools, amsthm, microtype, booktabs,
+enumitem, xcolor, listings, tikz/pgf, tcolorbox, hyperref). From the
+\code{latex/ball} directory:
+
+\begin{capture}
+make            # latexmk -lualatex ball.tex  (twice for TOC/refs)
+make clean
+\end{capture}

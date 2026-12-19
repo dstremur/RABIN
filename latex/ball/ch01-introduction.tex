@@ -1,0 +1,190 @@
+% =====================================================================
+\chapter{Introduction}\label{ch:intro}
+% =====================================================================
+
+There are three ways a computer can deal with real numbers, and they
+answer three different questions.
+
+\emph{Floating point} computes \emph{a number}. It is fast, universal,
+and — this is the part that is easily forgotten — it returns a number
+even when it has no idea whether that number has anything to do with
+the answer. Rounding errors are not tracked; they are merely present.
+
+\emph{Interval arithmetic} computes \emph{a set that contains the
+number}. Every operation is an inclusion: the result interval is
+guaranteed to enclose the exact mathematical result \cite{Moo66}. The
+price is bookkeeping — endpoints must be rounded outward in the right
+direction, and intervals can balloon (the ``interval explosion'' of
+naive iterated computations).
+
+\emph{Ball arithmetic} — midpoint--radius arithmetic, as popularized by
+Johansson's Arb \cite{Johansson17} — takes the pragmatic middle. A ball
+is a central approximation \emph{plus a radius bound}: a number
+together with a proof of its own accuracy. It is dramatically simpler
+to use correctly than sign/endpoint interval arithmetic — there is no
+directed-rounding-mode machinery, and the midpoint behaves like an
+ordinary number — yet every bit it reports is trustworthy. This is the
+model implemented by the RABIN ball layer, \code{rb\_t}.
+
+\section{A motivating catastrophe}
+
+The classic demonstration that floating point can be
+\emph{confidently wrong} is Rump's ``royal road'' polynomial
+\cite{Rump10}:
+\begin{equation}
+f(a,b) \;=\; 333.75\,b^6 \;+\; a^2\bigl(11a^2b^2 - b^6 - 121b^4 - 2\bigr)
+\;+\; 5.5\,b^8 \;+\; \frac{a}{2b}.
+\label{eq:rump}
+\end{equation}
+At $(a,b) = (77617,\,33096)$ the exact rational value is
+\begin{equation}
+f = -\frac{54767}{66192}
+  = -0.8273960599468213681411650954798162919990331157843848\ldots
+\end{equation}
+yet the terms of \eqref{eq:rump} are of magnitude $\sim 10^{36}$ and
+cancel down to $\sim 1$: the computation is catastrophically
+ill-conditioned. An IEEE-754 double evaluation (on the machine where
+the RABIN test suite was run) returns
+\[
+-1.3281655733070877\times 10^{21},
+\]
+and the classic literature reports $+1.1726\ldots\times 10^{21}$ on
+other machines and evaluation orders
+\cite{Rump10}. Either way: a value of magnitude $10^{21}$ where the
+truth is $-0.827\ldots$ — wrong by twenty-two orders of magnitude,
+with a sign that depends on the machine. The precision of the input is
+not the issue; both arguments are exact small integers. The precision
+of the \emph{arithmetic} is.
+
+A rigorous ball behaves completely differently. The RABIN torture suite
+(\code{tests/test\_rump.c}) evaluates \eqref{eq:rump} in ball
+arithmetic at a ladder of precisions and checks every result against
+the exact rational oracle. Captured output:
+
+\begin{capture}
+   f(77617, 33096) = -0.8273960599468213681411650954798162919990331157843848...
+   IEEE double : -1.3281655733070877e+21
+   prec    acc(bits)   holds  certified value +/- error bound
+   32              0     YES  4951760155988599594989649920 +/- <1e29
+   64              0     YES  -576460752303423487 +/- <1e19
+   128           127     YES  -0.82739605994682136814116509547981629200 +/- <1e-37
+   256           255     YES  -0.8273960599468213681411650954798162919990331157843848199178148416727096930143 +/- <1e-75
+  [PASS] Rump f(77617, 33096): ball encloses exact value at all precisions
+\end{capture}
+
+Read the ladder carefully, because it is the whole philosophy of the
+layer in miniature. At 32 bits the computed ball is
+$4951760155988599594989649920 \pm <10^{29}$: the cancellation has
+destroyed every bit of the midpoint, and the ball \emph{says so} — the
+certified accuracy is zero bits, the error bound is enormous, and yet
+the enclosure of the true value $-0.827\ldots$ still holds. At 64 bits
+the same story, one order of magnitude less ignorant. At 128 bits the
+radius has shrunk below $10^{-37}$ and 127 certified bits reappear; at
+256 bits, 255 certified bits. The ball never lies, and when it cannot
+know, it admits it by growing its radius rather than by confabulating a
+confident answer.
+
+\section{The two design pillars}
+
+The implementation rests on two decisions, stated in the project's own
+documentation (\code{BALL.md}):
+
+\begin{enumerate}[label=\textbf{\arabic*.},leftmargin=*]
+\item \textbf{The exactness comes from \code{rz\_t}.} All midpoint
+  arithmetic is done with arbitrary-precision \emph{exact} integer
+  operations, then rounded once with an accounted-for charge. Nothing
+  relies on hardware rounding modes, and no hardware floating-point
+  value appears anywhere in the rigor path. Truncation charges are
+  exact powers of two — the library knows, bit for bit, what it threw
+  away.
+\item \textbf{A radius, once charged, is never trusted to shrink by
+  luck.} Rounding of the radius is always upward, and every lossy step
+  adds its own conservative charge. Radii grow monotonically with
+  uncertainty; no optimization may reclaim a radius that an operation
+  has honestly paid for.
+\end{enumerate}
+
+Together these give the layer its contract, which is worth stating
+before anything else:
+
+\begin{center}
+\begin{tcolorbox}[breakable,colback=black!3,colframe=black!45,boxrule=0.4pt,
+                  sharp corners]
+\centering
+\textbf{Enclose or refuse.} Every operation either returns a ball that
+provably contains the exact mathematical value, or it fails with an
+error code — and in every error path the result is poisoned to the
+exact ball $0 \pm 0$, so an ignored error code cannot smuggle garbage
+into downstream mathematics.
+\end{tcolorbox}
+\end{center}
+
+Domain errors are loud. Division by a divisor that is not provably
+nonzero returns \code{RABIN\_ERR\_DIV\_BY\_ZERO}; square root of a
+provably negative band returns \code{RABIN\_ERR\_INVALID\_ARG}; a
+logarithm whose input band is too multiplicatively wide for a bounded
+series is refused rather than ground on for hours. The predicates
+(\code{rb\_cmp}, \code{rb\_contains}, and friends) answer
+\emph{only what is provable}: overlapping balls yield
+\code{RB\_CMP\_UNKNOWN} — a result, not an error.
+
+\section{What is rigor worth?}
+
+It is tempting to treat this machinery as paranoia. The examples of
+Chapter~\ref{ch:verification} argue otherwise. Rump's polynomial is not
+a curiosity: any computation with internal cancellation — root
+finding, determinants of Hilbert-like matrices, series near singular
+points — inherits its illness. Muller's recurrence
+(\code{tests/test\_rump.c}, suite~6) is a dynamical system whose exact
+orbit converges to $6$ at the glacial rate $(5/6)^n$ while floating
+point drifts to the spurious attractor $100$ at the rate $(50/3)^n$;
+the ball either encloses the exact rational orbit at every step or
+refuses, and never does either silently. The Ramanujan near-integer
+test shows the radius working as a \emph{calibrated instrument}: at
+64 bits the computed ball for $e^{\pi\sqrt{163}}$ honestly encloses the
+integer $262537412640768744$ (the true distance is
+$\approx 7.5\times10^{-13}$, below the radius), and at 256 bits it
+\emph{strictly excludes} it. The ball claims ignorance exactly where
+ignorance exists, and separates exactly where separation is possible.
+
+\section{Guide to the treatise}
+
+\begin{description}[leftmargin=0pt,style=sameline]
+\item[Chapter~\ref{ch:representation}] The ball type: representation,
+  invariants, the radius-magnitude type, working precision and guard
+  bits.
+\item[Chapter~\ref{ch:magnitude}] The \code{rb\_mag\_t} algebra: every
+  operation rounded up, with the half-ulp absorption rule, sticky
+  round-up, carry renormalization, and saturating exponents.
+\item[Chapter~\ref{ch:rigor}] The rigor model: the master invariant,
+  the truncation charge, the poison discipline, and why undecidability
+  is a result rather than a failure.
+\item[Chapter~\ref{ch:comparison}] Exact dyadic comparison, the bound
+  accumulator, the \code{rb\_cmp} trichotomy, containment relations,
+  and the interval hull.
+\item[Chapter~\ref{ch:construction}] Construction: exact inputs,
+  dyadic-only decimal parsing, the single lossy primitive
+  \code{rb\_round}, and the exact scaling operations.
+\item[Chapter~\ref{ch:arithmetic}] The arithmetic core: addition with
+  absorption, the three-term product bound, the scaled-numerator
+  inverse, integer-square-root brackets for \code{rb\_sqrt}, and
+  guarded power chains.
+\item[Chapter~\ref{ch:transcendental}] \code{rb\_exp} and
+  \code{rb\_ln}: argument reduction against a certified $\ln 2$, the
+  $|y|<1$ and $|z|<3/4$ proof obligations, and exact tail charges.
+\item[Chapter~\ref{ch:constants}] The constants $\pi$, $\ln 2$, $e$,
+  $\gamma$ via fixed-point series with accounted floor bias and tail
+  bounds; the lazy cache; and the AGM sandwich.
+\item[Chapter~\ref{ch:verification}] The torture suite, with captured
+  output: Rump, absorption, Ramanujan separation, aliasing, domain
+  boundaries, and Muller's recurrence.
+\item[Chapter~\ref{ch:policy}] Limits and policy: the cap table, error
+  semantics, certified decimal output, performance, thread safety, and
+  the roadmap.
+\end{description}
+
+Appendix~\ref{app:api} summarizes the API; Appendix~\ref{app:usage}
+gives the build and a first program. Throughout, ``the library'' means
+the RABIN ball layer: \code{include/rb.h} (public API),
+\code{src/ball/} (implementation), with the exact integer layer
+\code{rz\_t} as its foundation.

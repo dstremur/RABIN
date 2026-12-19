@@ -1,0 +1,234 @@
+% =====================================================================
+\chapter{The Ball Type}\label{ch:representation}
+% =====================================================================
+
+\section{Representation}
+
+A ball is a quadruple of a midpoint mantissa, a midpoint binary
+exponent, a radius mantissa, and a radius binary exponent
+(\code{include/rb.h}):
+
+\begin{capture}
+typedef struct {
+  rz_t    m;   /* midpoint mantissa (arbitrary precision, sign-magnitude) */
+  int64_t e;   /* midpoint binary exponent */
+  uint64_t rm; /* radius mantissa, always rounded up; 0 means exact */
+  int64_t re;  /* radius binary exponent */
+} rb_t;
+\end{capture}
+
+\begin{definition}[Ball]\label{def:ball}
+The ball $(m, e; r_m, r_e)$ represents the set of reals
+\begin{equation}
+\Ball(m,e;r_m,r_e)
+  \;=\;\
+  \bigl\{\, x \in \R \;\big|\;\
+     \bigl|x - m\cdot 2^{e}\bigr| \;\le\; r_m\cdot 2^{r_e}
+  \bigr\}
+  \;=\;\
+  \bigl[\mu - \rho,\;\mu + \rho\bigr],
+\label{eq:setsem}
+\end{equation}
+where $\mu = m\cdot 2^{e}$ is the \emph{midpoint} and
+$\rho = r_m\cdot 2^{r_e}$ the \emph{radius}. The midpoint mantissa $m$
+is a full \code{rz\_t} — an arbitrary-precision sign-magnitude
+integer — so midpoint precision is unbounded; what bounds it is the
+working precision chosen by the caller (Section~\ref{sec:prec}).
+\end{definition}
+
+Two quantities are attached to a ball throughout this treatise:
+
+\begin{itemize}[leftmargin=*,nosep]
+\item the \emph{upper exponent} $\ue(\mu) = e + \bitlen(m)$ (with
+  $\ue = -\infty$ symbolized by \code{INT64\_MIN} for $m = 0$), a
+  proven bound $\lvert\mu\rvert < 2^{\ue(\mu)}$ on the midpoint
+  magnitude (\code{ball\_upper\_exp}, \code{src/ball/rb\_internal.h});
+\item the \emph{radius upper exponent} $r_e + 64$ for $r_m \neq 0$ —
+  valid because normalization (bit~63 set) forces
+  $\rho < 2^{r_e+64}$ (\code{ball\_radius\_upper\_exp}).
+\end{itemize}
+
+The certified relative accuracy reported by \code{rb\_rel\_accuracy\_bits}
+is then
+\begin{equation}
+\acc \;=\; \max\bigl(0,\; \ue(\mu) - (r_e + 64)\bigr),
+\label{eq:acc}
+\end{equation}
+clamped at zero: a radius that has swallowed the midpoint reduces the
+certified accuracy to nothing, exactly as the Rump ladder of
+Chapter~\ref{ch:intro} shows. Exact balls ($r_m = 0$) report
+\code{INT64\_MAX}.
+
+\section{Invariants}
+
+The library maintains five invariants on every ball it stores
+(gateway: \code{ball\_store}, \code{src/ball/rb.c}):
+
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Invariant & Form & Meaning \\
+\midrule
+I1 & $r_m = 0$ or bit~63 of $r_m$ set &
+   radius always carries full 64-bit significance;
+   $r_m = 0$ means the ball is \emph{exact} \\
+I2 & $m = 0 \Rightarrow e = 0$ &
+   a single canonical form for the zero midpoint \\
+I3 & radius rounded \emph{up} &
+   the enclosure is never optimistic \\
+I4 & $e, r_e \in [\code{RB\_EXP\_MIN}, \code{RB\_EXP\_MAX}] = [-2^{53}, 2^{53}]$ &
+   exponent overflow is reported as \code{RABIN\_ERR\_OVERFLOW},
+   never wrapped silently \\
+I5 & $x_{\text{true}} \in \Ball$ &
+   the \emph{master invariant}: the exact mathematical value lies in
+   the ball (Theorem~\ref{thm:master}) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Invariant~I1 deserves a comment. Normalizing the radius to a 64-bit
+mantissa with bit~63 set means the radius \emph{always} carries its
+full precision: there is no such thing as a radius with a few
+meaningful low bits. This is what makes the compact \code{uint64\_t}
+radius representation sufficient — a radius only ever needs to grow
+\emph{upward}, and 64 significant bits of an upward-rounded quantity
+are never the bottleneck. The midpoint, which must carry the actual
+precision of the computation, gets the arbitrary-precision treatment.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.55cm,font=\small]
+  % axis
+  \draw[-{Stealth[length=2.4mm]}] (-0.7,0) -- (5.9,0) node[right]{$\R$};
+  % the ball span
+  \draw[line width=1.1pt] (1.2,0.55) -- (4.4,0.55);
+  \draw[line width=1.1pt] (1.2,0.42) -- (1.2,0.68);
+  \draw[line width=1.1pt] (4.4,0.42) -- (4.4,0.68);
+  % midpoint
+  \draw[red!70!black,line width=0.9pt,dashed] (2.8,-0.35) -- (2.8,0.9);
+  % radius arrows
+  \draw[{Stealth[length=2mm]}-{Stealth[length=2mm]}] (1.2,-0.55) -- (2.8,-0.55)
+        node[midway,below]{$\rho = r_m 2^{r_e}$};
+  \draw[{Stealth[length=2mm]}-{Stealth[length=2mm]}] (2.8,-0.55) -- (4.4,-0.55)
+        node[midway,below]{$\rho$};
+  % labels
+  \node[below=1pt] at (1.2,0.3) {$\mu-\rho$};
+  \node[below=1pt] at (4.4,0.3) {$\mu+\rho$};
+  \node[red!70!black,above=0pt] at (2.8,0.9) {$\mu = m\,2^{e}$};
+  \node at (2.8,1.55) {$\Ball(m,e;r_m,r_e)$};
+\end{tikzpicture}
+\caption{A ball as a subset of the line: the midpoint $\mu = m\cdot2^e$
+  and the upward-rounded radius $\rho = r_m\cdot 2^{r_e}$. The exact
+  value lies somewhere in the shaded span; the ball never claims to
+  know where.}
+\label{fig:geometry}
+\end{figure}
+
+\section{The radius type \code{rb\_mag\_t}}\label{sec:magtype}
+
+Radii are not stored as arbitrary-precision integers. They are managed
+in a compact unsigned magnitude type, \code{rb\_mag\_t}
+(\code{src/ball/rb\_util.h}), representing an unsigned dyadic
+$m\cdot 2^{e}$ with $m$ a \code{uint64\_t}, subject to:
+
+\begin{itemize}[leftmargin=*,nosep]
+\item either $m = 0$ (the exact zero radius, with $e = 0$), or
+  \textbf{bit~63 of $m$ is set} (normalization, invariant~I1);
+\item every operation of the algebra \emph{rounds up}: the returned
+  magnitude is $\ge$ the exact mathematical result;
+\item all operations are \emph{infallible}: results are rounded up to
+  the next representable magnitude, and exponents saturate at the
+  \code{int64\_t} bounds — saturation ``is always beyond everything''
+  and can only \emph{increase} the magnitude, never lose rigor
+  (\code{src/ball/rb\_util.h}, design note).
+\end{itemize}
+
+The algebra itself — alignment, the half-ulp absorption rule, sticky
+round-up, carry renormalization, multiplication, and the round-up
+conversion from arbitrary-precision magnitudes — is the subject of
+Chapter~\ref{ch:magnitude}. What matters here is the contract:
+\emph{a charged radius dominates the true error, forever}. This is the
+second design pillar made concrete.
+
+\section{Working precision and guard bits}\label{sec:prec}
+
+Every lossy operation takes a final argument \code{u64 prec}: the
+target number of significant bits for the \emph{midpoint}. Two
+asymmetries are essential:
+
+\begin{enumerate}[label=\textbf{(\alph*)},leftmargin=*]
+\item \textbf{The radius is never capped by \code{prec}.} If
+  cancellation destroys accuracy, the radius grows to honestly
+  reflect it; the result does not silently lose digits. This is
+  visible in the Rump ladder: at \code{prec = 32} the radius is
+  $\sim 10^{29}$, far beyond anything ``32 bits'' suggests.
+\item \textbf{Algorithms that chain operations internally work above
+  \code{prec}.} Each ball operation leaks at most about one ulp of
+  radius; to keep the \emph{accumulated} radius below the final
+  rounding ulp at the requested output precision, chained algorithms
+  (inverse, division, square root, powers, AGM, the transcendentals,
+  the constants) internally run at a boosted working precision
+  \begin{equation}
+  w \;=\; \code{prec} + g(\code{prec}) + c,
+  \end{equation}
+  where $g$ is the \emph{guard-bit function} and $c$ a per-algorithm
+  constant.
+\end{enumerate}
+
+The guard-bit function (\code{rb\_guard\_bits},
+\code{src/ball/rb.c}) is defined by the code itself:
+\begin{equation}
+g(p) \;=\; \bigl\lfloor \log_2 p \bigr\rfloor + 11
+       \;=\; \bigl\lceil \log_2(p+1) \bigr\rceil + 10
+       \qquad (p \ge 1),
+\label{eq:guard}
+\end{equation}
+computed by the loop ``\code{b = 0; while ((1 << b) <= prec) b++;
+return b + 10}''. The charging sites are:
+
+\begin{center}
+\small
+\begin{tabular}{@{}llc@{}}
+\toprule
+Algorithm & Working bits $w$ & Constant $c$ \\
+\midrule
+\code{rb\_inv} core, \code{rb\_div} & $\code{prec} + g(\code{prec})$ & $0$ \\
+\code{rb\_sqrt} & $\code{prec} + g(\code{prec})$ & $0$ \\
+\code{rb\_pow\_u64} & $\code{prec} + g(\code{prec}) + \bitlen(k)$ & chain length \\
+\code{rb\_agm} & $\code{prec} + g(\code{prec}) + 16$ & $16$ \\
+\code{rb\_exp}, \code{rb\_ln} & $\code{prec} + g(\code{prec}) + 12$ & $12$ \\
+constants (\code{const\_get}) & $\code{prec} + g(\code{prec}) + 8$ & $8$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The rationale is uniform: the guard bits ensure the radius accumulated
+over the chain stays below the final rounding ulp, so the
+\emph{final} truncation charge — not the intermediate radii —
+determines the certified output accuracy.
+
+\section{Exact versus lossy operations}
+
+The API divides cleanly into two classes.
+
+\begin{description}[leftmargin=0pt,style=sameline]
+\item[Exact] (no \code{prec}, no rounding, radius grows only through
+  the input radii): \code{rb\_set}, \code{rb\_set\_rz},
+  \code{rb\_set\_i64}, \code{rb\_set\_u64}, \code{rb\_set\_str} (all
+  with radius $0$), \code{rb\_neg}, \code{rb\_abs},
+  \code{rb\_mul\_2exp}, \code{rb\_div\_2exp}. Multiplication and
+  division by $2^k$ shift \emph{both} exponents by $k$: the whole
+  interval scales, the invariant is preserved with equality
+  (Chapter~\ref{ch:construction}).
+\item[Outward-rounded] (radius grows by an explicit charge):
+  \code{rb\_round} — the \emph{only} explicitly lossy primitive — and
+  every arithmetic, transcendental, and constant operation, whose
+  charges are derived operation by operation in
+  Chapters~\ref{ch:arithmetic}--\ref{ch:constants}.
+\end{description}
+
+Exact operands stay exact: when both input radii are zero and no
+truncation is needed, the output radius is zero as well
+(\code{rm == 0} fast paths), which covers integer-heavy workflows at
+floating-point-like cost.

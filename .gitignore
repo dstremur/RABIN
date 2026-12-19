@@ -67,5 +67,15 @@ plan.md
 PROBLEMS.md
 # Doxygen output
 html/
-latex/
+latex/*
+!latex/ball/
+# treatise build artifacts (sources under latex/ball/ are tracked)
+latex/ball/*.pdf
+latex/ball/*.aux
+latex/ball/*.bbl
+latex/ball/*.toc
+latex/ball/*.lof
+latex/ball/*.log
+latex/ball/*.fls
+latex/ball/*.fdb_latexmk
 .opencode/

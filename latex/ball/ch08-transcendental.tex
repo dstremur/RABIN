@@ -1,0 +1,200 @@
+% =====================================================================
+\chapter{Transcendental Functions}\label{ch:transcendental}
+% =====================================================================
+
+\code{rb\_exp} and \code{rb\_ln} (\code{src/ball/rb\_transcendental.c})
+are the only operations in the library whose error is not purely
+rounding: each evaluates a truncated infinite series. The design
+principle is stated in the file header and is worth quoting in full,
+because it is what makes the chapter short:
+
+\begin{quote}
+\itshape
+Since every ball operation is an inclusion, the series evaluated on
+the reduced \textbf{ball} already encloses $\exp/\ln$ of every member
+of the input ball; the only approximation is the truncated tail, which
+is charged exactly.
+\end{quote}
+
+Both functions run at working precision
+$w = \code{prec} + g(\code{prec}) + 12$ and are subject to two caps:
+\code{TRSC\_K\_MAX} $= 2^{24}$ on the absolute value of the reduction
+exponent (``keeps result exponents and all shift amounts comfortably
+inside \code{int64}'') and \code{TRSC\_MAX\_PREC} $= 2^{16}$ on the
+requested precision, enforced at entry with
+\code{RABIN\_ERR\_INVALID\_ARG}. The precision cap has a blunt
+justification in the code: the series costs $O(w^2)$ per term with
+about $w/\ln w$ terms — ``past $2^{16}$ working bits it takes
+minutes-to-hours \ldots{} Cap \code{prec} so every accepted call stays
+bounded to worst-case seconds.'' Requests beyond the cap are rejected,
+not hung on.
+
+\section{Exponential}
+
+\begin{proposition}[{\code{rb\_exp}}]
+\code{rb\_exp($r$, $x$, prec)} computes a ball enclosing $e^{x}$ for
+every member of the input ball, by four stages.
+\end{proposition}
+
+\textbf{Stage 1 — reduction against a certified $\ln 2$.} The ball
+$L = \code{rb\_set\_ln2}(w)$ (Chapter~\ref{ch:constants}) — a cached
+ball proven to contain the true $\ln 2$ — drives the reduction:
+$q \gets x / L$ (ball division at $w$), then $q \gets q + \tfrac12$ and
+$k \gets \lfloor \mathit{mid}(q) \rfloor$; that is, $k$ is the
+\emph{nearest integer} to $\mathit{mid}(x)/\ln 2$, the rounding done
+by the $+\tfrac12$-then-floor. The domain check $|k| \le 2^{24}$ gives
+\code{RABIN\_ERR\_OVERFLOW}. The reduced argument is
+$y \gets x - k\cdot L$ (ball subtraction at $w$): since $L \supseteq
+\ln 2$, interval inclusion gives $y \supseteq x_{\text{true}} -
+k\ln 2$ for the true $x$ — the reduction is rigorous \emph{because it
+is done on balls}, not on midpoints.
+
+\textbf{Stage 2 — the $|y| < 1$ proof obligation.} The ball $|y|$
+must be \emph{provably} inside $(-1,1)$: the code requires
+\code{rb\_cmp($|y|$, $1$)} $= $ \code{RB\_CMP\_LESS}, else
+\code{RABIN\_ERR\_INVALID\_ARG}. The header states the reason: ``Its
+radius must be modest: after reduction the ball $y$ must be provably
+inside $(-1,1)$.'' This is where a loose input ball is \emph{rejected}
+rather than producing a slow or unbounded series — the convergence
+bounds of Stage 3 need $|y| < 1$, and the obligation is discharged by
+an exact bound comparison, never by a heuristic.
+
+\textbf{Stage 3 — the series and its exact tail.} The Taylor series
+$e^{y} = \sum_{n\ge 0} y^{n}/n!$ is evaluated \emph{on the ball} by
+the recurrence $t \gets t\cdot y/n$, $S \gets S + t$, starting at
+$t = 1$, $S = 1$ (the $n = 0$ term). Iteration stops when
+$|t_n| \le 2^{-(w+2)}$ — proved via \code{rb\_cmp}, not estimated — or
+at the hard cap $n_{\max} = w/2 + 128$, valid because $|y| < 1$ forces
+$|t_n| \le 1/n!$; cap exhaustion gives
+\code{RABIN\_ERR\_OVERFLOW} (``larger requests are rejected, not
+hung'').
+
+\begin{lemma}[Exponential tail]\label{lem:exptail}
+With $|y| < 1$ and term ratio
+$|t_{j+1}/t_j| = |y|/(j+1) < 1/(n+1)$ for $j \ge n$, the truncated
+tail satisfies
+\begin{equation}
+\bigl|\textstyle\sum_{j > n} t_j\bigr|
+  \;\le\; |t_n|\cdot\frac{\frac{1}{n+1}}{1 - \frac{1}{n+1}}
+  \;=\; \frac{|t_n|}{n} \;\le\; |t_n| \qquad (n \ge 1).
+\end{equation}
+\end{lemma}
+
+The code charges \emph{more} than the lemma requires: it builds the
+symmetric interval $[-2|t_n|,\, +2|t_n|]$ via
+\code{rb\_set\_interval} and adds it to $S$. The factor $2$ absorbs
+the $1/n$ slack of Lemma~\ref{lem:exptail} plus the ball round-ups —
+the same conservative-over-exact pattern as the magnitude algebra.
+
+\textbf{Stage 4 — exact rescaling.} $e^{x} = 2^{k}\cdot e^{y}$ is
+applied by \code{rb\_mul\_2exp}/\code{rb\_div\_2exp}: by
+Proposition~\ref{prop:scaling} this is exact —
+no radius is paid at the rescaling — and one final outward
+\code{rb\_round} to \code{prec} charges the last ulp.
+
+\begin{example}[Captured output, \code{prec = 256}]
+\begin{capture}
+== exp(1) @ 256
+   acc = 255 bits
+   2.7182818284590452353602874713526624977572470936999595749669676277240766303535 +/- <1e-75
+\end{capture}
+Cross-checked against the cached constant $e$ at the same precision,
+the difference \code{exp(1) - e} is the ball
+$0 \pm 13835058161433926792\cdot 2^{-316}$ — radius about
+$1.5\cdot 2^{-253}$, provably containing $0$: the series and the
+constant agree to their certified accuracies.
+\end{example}
+
+\section{Logarithm}
+
+\begin{proposition}[{\code{rb\_ln}}]
+\code{rb\_ln($r$, $a$, prec)} requires \code{rb\_is\_pos($a$)} (a
+strictly positive ball — the band must exclude zero and lie to the
+right of it), else \code{RABIN\_ERR\_INVALID\_ARG} and poison. It then
+computes a ball enclosing $\ln$ of every member of the input band.
+\end{proposition}
+
+\textbf{Stage 1 — dyadic reduction.} Because the ball is strictly
+positive, its midpoint is positive and
+$k \gets \bitlen(a.m) - 1 + a.e = \lfloor \log_2 \mathit{mid}(a)
+\rfloor$ is exact integer arithmetic on the dyadic midpoint (with
+$|k| \le 2^{24}$ else \code{RABIN\_ERR\_OVERFLOW}). The normalization
+$p \gets a\cdot 2^{-k}$ is an \emph{exact} exponent shift
+(Chapter~\ref{ch:construction}), landing the midpoint in $[1,2)$.
+
+\textbf{Stage 2 — the atanh transform.} The ball
+$z \gets (p-1)/(p+1)$ is formed with ball division (the divisor band
+$p+1$ excludes zero since $p + 1 > 0$ throughout the band). For a tight
+ball this gives $z \in [0, \tfrac13)$; the library's identity is
+\begin{equation}
+\ln p \;=\; 2\,\operatorname{atanh}(z)
+  \;=\; 2\Bigl(z + \frac{z^3}{3} + \frac{z^5}{5} + \cdots\Bigr).
+\end{equation}
+
+\textbf{Stage 3 — the $3/4$ rule.} The code requires $|z|$ provably
+$< 3/4$ (\code{rb\_cmp($|z|$, $3/4$)} $= $ \code{RB\_CMP\_LESS}), else
+\code{RABIN\_ERR\_INVALID\_ARG}. The threshold is not arbitrary:
+
+\begin{lemma}[Logarithm tail]\label{lem:lntail}
+The series terms $u_n = z^{2n+1}/(2n+1)$ have ratio
+\begin{equation}
+\bigl|\frac{u_{n+1}}{u_n}\bigr|
+  = z^2\cdot\frac{2n+1}{2n+3} \;\le\; z^2 \;\le\;
+  \Bigl(\frac{3}{4}\Bigr)^2 = \frac{9}{16} < 1,
+\end{equation}
+so the series converges geometrically with ratio at most $9/16$, and
+\begin{equation}
+\bigl|\textstyle\sum_{j > n} u_j\bigr|
+  \;\le\; |u_n|\cdot\frac{\frac{9}{16}}{1 - \frac{9}{16}}
+  \;=\; \frac{9}{7}\,|u_n| \;<\; 1.3\,|u_n|.
+\end{equation}
+\end{lemma}
+
+If $|z|$ approached $1$ the series would converge too slowly to be
+bounded in time; the $3/4$ rule is the provable certificate that it
+will not. (Geometrically, $|z| < 3/4$ means $p \in (1/7, 7)$ — the
+input band must lie within a multiplicative window of width $49$
+after normalization. The band $[2^{-10}, 2^{10}]$ of
+Chapter~\ref{ch:verification} fails this test and is refused.) The
+charge is again conservative: the symmetric interval $\pm 2|u_n|$ via
+\code{rb\_set\_interval}, with room for the $9/7$ and the round-ups.
+
+\textbf{Stage 4 — series and recombination.} The series runs with
+$z2 \gets z^2$ and pure odd powers: $t \gets t\cdot z2$ (exactly
+$z^{2n+1}$), term $u \gets t/(2n+1)$, accumulator $acc \gets acc + u$;
+stop at $|u_n| \le 2^{-(w+2)}$ or at the cap $n_{\max} = 2w + 64$
+(valid since $|t_n| \le (3/4)^{2n+1}$; exhaustion gives
+\code{RABIN\_ERR\_OVERFLOW}). The recombination is
+\begin{equation}
+\ln a \;=\; k\cdot L + 2\cdot acc,
+\end{equation}
+with $L = \code{rb\_set\_ln2}(w)$ the cached certified ball and
+$2\cdot acc$ an exact doubling, followed by \code{rb\_round} to
+\code{prec}. One propagation note: the radius of the $\ln 2$ ball
+itself travels through $k\cdot L$ — the result's radius includes
+$|k|\cdot\rho(\ln 2)$ — which is why $\ln 2$ is cached at the working
+precision $w$ and not at \code{prec}.
+
+\begin{example}[Captured output, \code{prec = 256}]
+\begin{capture}
+== ln(2) @ 256
+   acc = 255 bits
+   0.6931471805599453094172321214581765680755001343602552541206800094933936219696 +/- <1e-75
+\end{capture}
+Here the input is the exact ball $2$: the reduction gives $k = 1$,
+$p = 1$, $z = 0$ — the series terminates immediately and the result is
+$L$ itself, recombined. The match with the published digits of
+$\ln 2$ to 75 decimals is the test suite's business
+(\code{test\_ball\_trsc}); the ball's own claim is the $\pm <10^{-75}$
+suffix, derived from its radius by exact integer arithmetic.
+\end{example}
+
+\begin{remark}[Why no trigonometry, and why that is fine]
+Phase~8 of the roadmap stops at $\exp$, $\ln$, and the constants;
+trigonometric functions are out of scope. The architecture extends to
+them without new ideas: reduce modulo a certified constant (here
+$\ln 2$; for sine, $\pi/2$ or $\tau$), discharge a boundedness
+obligation on the reduced ball ($|y| < 1$, $|z| < 3/4$), evaluate the
+series on the ball, charge the tail symmetrically, and rescale exactly.
+The proof obligations are exactly the two \code{rb\_cmp} tests above.
+\end{remark}

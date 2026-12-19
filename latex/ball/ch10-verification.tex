@@ -1,0 +1,270 @@
+% =====================================================================
+\chapter{Verification: The Torture Suite}\label{ch:verification}
+% =====================================================================
+
+The rigor claims of this treatise are \emph{tested, not asserted}.
+The project's own formulation: ``the exact rational value is inside
+every returned ball, or the library refused with an error.'' The
+torture suite \code{tests/test\_rump.c} embodies this: every verdict
+is taken against exact arithmetic (\code{rz\_t}/\code{rq\_t} oracles)
+— no float decides whether the ball is right. This chapter reproduces
+the suite's captured output and explains the mathematics behind each
+case.
+
+\section{Rump's polynomial, at the ladder of precisions}
+
+The motivating example of Chapter~\ref{ch:intro}, with the suite's
+full captured output for \emph{both} known-hard input pairs. The exact
+values are rationals computed independently with exact integer
+arithmetic; the oracles are checked with \code{rb\_contains}.
+
+\begin{capture}
+--- 1. Rump's royal road polynomial (cancellation)
+   f(77617, 33096) = -0.8273960599468213681411650954798162919990331157843848...
+   IEEE double : -1.3281655733070877e+21
+   prec    acc(bits)   holds  certified value +/- error bound
+   32              0     YES  4951760155988599594989649920 +/- <1e29
+   64              0     YES  -576460752303423487 +/- <1e19
+   128           127     YES  -0.82739605994682136814116509547981629200 +/- <1e-37
+   256           255     YES  -0.8273960599468213681411650954798162919990331157843848199178148416727096930143 +/- <1e-75
+  [PASS] Rump f(77617, 33096): ball encloses exact value at all precisions
+   f(10757474, 314159) = -110732635057289981137753249193788723047974039891.6289339...
+   IEEE double : -1.1073263505728999e+47
+   prec    acc(bits)   holds  certified value +/- error bound
+   32             28     YES  -110732634749750977298032058479752071798507700224.00000000 +/- <1e39
+   64             60     YES  -110732635057289981079811242402758832609122320384.000000000000000000 +/- <1e29
+   128           125     YES  -110732635057289981137753249193788723046335381504.0000000000000000000000000000000000000 +/- <1e10
+   256           255     YES  -110732635057289981137753249193788723047974039891.6289339156287103027447884669857523221634428836679271679604291689358319672465 +/- <1e-29
+  [PASS] Rump f(10757474, 314159): ball encloses exact value at all precisions
+\end{capture}
+
+The mathematics of the ladder is the cancellation arithmetic of
+equation~\eqref{eq:rump}: the terms reach $\sim 10^{36}$ in magnitude
+while the result is $\sim 1$. At \code{prec = 32} the ulp of a
+$10^{36}$-scale intermediate is about $10^{29}$ — exactly the radius
+the ball reports, and exactly why the certified accuracy is zero bits.
+At \code{prec = 128} the same ulp is about $10^{-3}$ and the radius
+has fallen below $10^{-37}$; at \code{prec = 256}, $10^{-41}$, and
+255 certified bits emerge. The ball's radius is not a failure
+indicator — it is a \emph{measurement} of the ill-conditioning, and it
+tracks the conditioning to the bit. The second pair
+$(10757474, 314159)$ tells the same story at magnitude $10^{47}$.
+
+\section{Extreme exponent-gap absorption}
+
+The classic catastrophic-absorption test: compute $1 + \epsilon - 1$
+with $\epsilon = 2^{-8192}$ at a working precision of 53 bits, where
+$\epsilon$ is far below the ulp of $1$. The naive answer is $0$ —
+silently wrong, since the true value of the computed expression is
+$\epsilon$. The suite's verdicts:
+
+\begin{capture}
+--- 2. Extreme exponent gap absorption (1 + tiny - 1)
+  [PASS] Extreme exponent gap (1 + 2^-8192 - 1) still encloses 2^-8192
+  [PASS] Extreme exponent gap (1 + 2^-8192 - 1) encloses 0 due to rounding
+\end{capture}
+
+And the computed ball in raw form (captured from the same computation):
+
+\begin{capture}
+== diff ball, raw form
+   0*2^0 +/- 9223372036854775810*2^-8255
+\end{capture}
+
+The radius is $(2^{63}+2)\cdot 2^{-8255} = 2^{-8192}\,(1 +
+2\cdot 2^{-63})$ — that is, $\epsilon$ plus two units of round-up
+slack from the absorption charges. The ball contains \emph{both} $0$
+(the part that rounded away) \emph{and} the true value $\epsilon$:
+the absorption rule of Section~\ref{ch:arithmetic} charged the far
+addend's entire proven bound into the radius instead of silently
+dropping it. This is the concrete payoff of invariant~I3: a charged
+radius never shrinks by luck, and a far addend is never absorbed
+without payment.
+
+\section{Ramanujan near-integer separation}
+
+The constant $e^{\pi\sqrt{163}} =
+262537412640768743.99999999999925\ldots$ lies within
+$\approx 7.5\times 10^{-13}$ of the integer
+$262537412640768744$. The suite computes it as
+$\exp(\pi\cdot\sqrt{163})$ in two precisions and checks separation in
+\emph{both} directions:
+
+\begin{capture}
+--- 3. Ramanujan constant near-integer separation
+  [PASS] Ramanujan constant at 64-bit prec encloses 262537412640768744
+  [PASS] Ramanujan constant at 256-bit prec strictly excludes 262537412640768744
+\end{capture}
+
+At 64 bits the radius ($\sim 10^{17}\cdot 2^{-64} \approx 1.4$)
+exceeds the true distance $7.5\times10^{-13}$, so the ball
+\emph{must} contain the integer — and does. At 256 bits the radius
+($\sim 10^{-60}$) is far below the distance, so the ball
+\emph{strictly excludes} it — and does. The radius is a calibrated
+instrument: it claims ignorance exactly where ignorance exists and
+separates exactly where separation is possible. No other arithmetic
+model in common use can make both claims and mean them.
+
+\section{In-place aliasing}
+
+Aliasing ($r = a$ or $r = b$) is guaranteed safe by the API contract,
+and the suite exercises it on the operations most likely to corrupt
+themselves:
+
+\begin{capture}
+--- 4. In-place aliasing & self-operation
+  [PASS] In-place sqrt(&x,&x) then mul(&x,&x,&x) contains 3
+  [PASS] In-place sub(&x, &x, &x) contains 0
+  [PASS] In-place div(&x, &x, &x) contains 1
+\end{capture}
+
+Note the second and third cases: \code{sub($x$, $x$, $x$)} on a
+\emph{nonzero-radius} ball must not collapse to exact $0$ — it must
+contain $0$ (the true value $x - x = 0$, with the radius honestly
+retained); \code{div($x$, $x$, $x$)} must contain $1$. The
+implementations achieve this by copying inputs into thread-local
+scratch before writing results, and by the \code{rb\_inv} no-poison-on-entry
+rule (Section~\ref{ch:rigor}) precisely because ``\code{r} may alias
+\code{a}, which must remain readable''.
+
+\section{Domain boundaries and zero-straddling balls}
+
+A ball with a positive midpoint can still contain negative reals —
+for example $+0.001 \pm 0.01$ straddles zero. The domain operations
+must reject such bands, and the suite verifies each rejection
+\emph{and} each legitimate acceptance:
+
+\begin{capture}
+--- 5. Domain boundaries & zero-straddling balls
+  [PASS] rb_sqrt rejects positive-midpoint ball whose radius straddles <= 0
+  [PASS] rb_ln rejects positive-midpoint ball whose radius straddles <= 0
+  [PASS] rb_div rejects divisor ball whose radius straddles 0
+  [PASS] rb_sqrt(0) succeeds and contains 0
+  [PASS] rb_ln(0) returns domain error
+\end{capture}
+
+Reproduced from an independent driver, the error codes the refusals
+carry:
+
+\begin{capture}
+sqrt([-1,1])        -> -5 (RABIN_ERR_INVALID_ARG)
+1/[-1,1]            -> -3 (RABIN_ERR_DIV_BY_ZERO)
+ln([2^-10,2^10])    -> -5 (RABIN_ERR_INVALID_ARG)   ; |z| < 3/4 rule, Lemma 8.2
+ln([100,104])       ->  0 (RABIN_SUCCESS)           ; narrow band accepted
+\end{capture}
+
+The last line is the $3/4$ rule of Lemma~\ref{lem:lntail} at work: the
+band $[100,104]$ normalizes into the admissible window and is accepted;
+the band $[2^{-10},2^{10}]$ does not, and is refused. The library
+never guesses.
+
+\section{Muller's recurrence: chaos, honesty, and a refused step}
+
+The final case is a dynamical system. With $x_0 = 2$, $x_1 = -4$,
+\begin{equation}
+x_{n+1} \;=\; 111 - \frac{1130}{x_n} + \frac{3000}{x_n\, x_{n-1}},
+\end{equation}
+the exact rational orbit converges to the fixed point $6$ — but only
+at the glacial rate $(5/6)^n$ of the stable eigenvalue. The exact
+thirtieth value is
+\begin{equation}
+x_{30} = 6.0056486887714202678924919470870102815157161159353\ldots
+  = \frac{990176025870222717970867}{164874117215934539909207},
+\end{equation}
+an 80-bit-over-78-bit fraction (verified independently with exact
+rational arithmetic): $x_{30}$ is \emph{not} $6$, and a rigorous tight
+ball must enclose \emph{that}. Plain floating point, by contrast,
+drifts to the spurious fixed point $100$ — the unstable eigenvalue at
+$6$ is $50/3 \approx 16.7$ per step, and rounding noise is amplified
+into the wrong attractor. The suite computes the oracle trajectory
+with the library's \emph{exact rational type} \code{rq\_t} (fully
+independent of the ball code), encloses each oracle value in a
+4096-bit ball, and checks every computed step against it.
+
+\begin{capture}
+--- 6. Muller's recurrence (chaotic amplification)
+   exact x_30 = 6.0056486887714202678924919470870102815157161159353124070079359936803384622502 +/- <1e-75
+   (exact limit 6 arrives only at the (5/6)^n rate; IEEE drifts to the
+    false attractor 100 -- a rigorous ball must enclose the exact x_n)
+
+   prec=128   enclosed x_2..x_27, then honestly refused (radius straddles 0) acc        0 bits
+                      final ball: -3 +/- <1e2
+   prec=1024  encloses exact x_n at all steps up to x_30                     acc      876 bits
+                      final ball: 6.00564868877142026789249194708701028151571611593531240700793599368033846225035273295129573173401977
+  [PASS] Muller: ball never silently drifts -- every successful step encloses the exact rational (128 & 1024 bit)
+  [PASS] 1024-bit result strictly excludes the false attractor 100
+\end{capture}
+
+The 128-bit run deserves a paragraph, because it is the rigor model
+under maximum stress. Ball radii do not cancel: the termwise radius
+recursion of the recurrence,
+$r_{n+1} \approx 31.4\, r_n + 13.9\,(r_n + r_{n-1}) + \text{charge}$
+(the absolute values of the two derivative terms \emph{add}, unlike
+the signed Jacobian whose eigenvalues are $50/3$ and $5/6$), has
+spectral radius about $45.6 \approx 2^{5.5}$ per step. An instrumented
+trace of the same computation shows the certified accuracy decaying at
+exactly that rate:
+
+\begin{capture}
+x_2: acc=160 bits   x_8: acc=100 bits   x_14: acc=68 bits
+x_20: acc=35 bits   x_26: acc=2 bits    x_27: acc=0 bits
+step 28: rb_div(1130, x_27) REFUSED (-3)
+  x_27 at refusal: midpoint ~ -2.2, radius ~ 81   (renders "-3 +/- <1e2")
+\end{capture}
+
+By step 27 the uncertainty has grown to $O(10^2)$: the computed
+midpoint has been carried by the nonlinear dynamics to about $-2.2$,
+while the radius — grown honestly, term by term — still covers the
+exact $x_{27} = 6.0098\ldots$ inside $[-83.5,\, 79.1]$. (The suite's
+certified decimal rendering floors the midpoint to an integer —
+$\lfloor -2.2 \rfloor = -3$ — and bounds the radius by $10^2$, hence
+the printed ``$-3$ +/- $<10^2$''.) Containment held at
+\emph{every} step; the ball never once silently lied. At step 28 the
+divisor band legitimately straddles zero, and the library refuses with
+\code{RABIN\_ERR\_DIV\_BY\_ZERO} — an honest refusal, exactly as the
+suite's contract demands: ``if uncertainty ever legitimately straddles
+a singularity, the ball must REFUSE (domain error) instead of silently
+lying.''
+
+The 1024-bit run is the same computation with $1024 - 122 \approx 900$
+bits of headroom against the $(50/3)^{30} \approx 2^{122}$
+amplification budget: it encloses every exact $x_n$ through $x_{30}$
+with 876 certified bits, and its final ball \emph{strictly excludes}
+the false attractor $100$ — a claim about the orbit that no floating
+-point computation on this machine can make.
+
+\section{The full suite map}
+
+The torture suite is one of nine covering the module
+(\code{BALL.md}, \S8):
+
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Suite & Milestone & What it proves \\
+\midrule
+\code{test\_ball\_mag} & B0 & radius-magnitude algebra: sticky/ceil shifts \\
+ & & vs brute-force oracle \\
+\code{test\_ball\_core} & B1--B2 & lifecycle, construction, exact ops, \\
+ & & containment relations \\
+\code{test\_ball\_arith} & B3 & mul/div/sqrt/pow radius bounds vs exact \\
+ & & arithmetic \\
+\code{test\_ball\_fuzz} & B4 & randomized inclusion fuzz against exact \\
+ & & \code{rq\_t} rationals \\
+\code{test\_ball\_constants} & B5 & digit-window containment vs published \\
+ & & decimals \\
+\code{test\_ball\_trsc} & B6 & \code{exp}/\code{ln}/\code{agm} against oracles in \\
+ & & both directions \\
+\code{test\_ball\_print} & B7 & certified decimal output (rounding \\
+ & & direction, $<10^{-k}$ bounds) \\
+\code{test\_ball\_stress} & B7 & performance + no-allocation steady state \\
+\code{test\_rump} & B7 & the torture suite of this chapter \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Run them with \code{make test\_quick} (everything, including all ball
+suites), \code{make test\_rump} (just the torture suite),
+\code{make test-san TEST=test\_ball\_fuzz} (ASan+UBSan), and
+\code{make test-valgrind TEST=test\_ball\_stress}.

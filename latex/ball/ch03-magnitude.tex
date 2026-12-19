@@ -1,0 +1,153 @@
+% =====================================================================
+\chapter{The Radius-Magnitude Algebra}\label{ch:magnitude}
+% =====================================================================
+
+Radii are managed in the compact unsigned magnitude type
+\code{rb\_mag\_t} of Section~\ref{sec:magtype}, whose operations all
+live in \code{src/ball/rb\_util.c}. The algebra has one job: given
+exact mathematical quantities built from the input radii and the
+magnitudes of the midpoints, produce a radius that \emph{dominates}
+them — rounded up, always — without ever allocating memory or failing.
+This chapter develops the operations and proves the soundness that the
+rest of the treatise depends on.
+
+\section{The primitives}
+
+\begin{description}[leftmargin=0pt,style=sameline]
+
+\item[\code{rb\_mag\_ulp($e$)}] The exact unit in the last place at
+  exponent $e$: the value $2^{e}$, stored as
+  $m = 2^{63}$, exponent $e - 63$. Exact by construction — it is the
+  atom out of which truncation charges are built.
+
+\item[\code{rb\_mag\_from\_u64\_up($v$, $e$)}] Normalize a
+  \code{uint64\_t} magnitude: shift $v$ left by $64 - \bitlen(v)$ and
+  drop the exponent by the same amount. The value
+  $m\cdot 2^{e} = v\cdot 2^{e}$ is preserved \emph{exactly} — the
+  operation rounds nothing (the code comment notes this explicitly);
+  it only brings $v$ to full 64-bit significance.
+
+\item[\code{rb\_mag\_add\_up($x$, $y$)}] The rounded-up sum, and the
+  most instructive operation in the algebra. Let
+  $d = e_x - e_y$ be the exponent gap.
+  \begin{itemize}[leftmargin=*,nosep]
+  \item \textbf{Half-ulp absorption.} If $d \ge 65$, then — because
+    $m_y < 2^{64}$ — the smaller operand satisfies
+    $y < 2^{64}\cdot 2^{e_x - 65} = 2^{e_x - 1}$, i.e.\ less than half
+    an ulp of $x$ at its own LSB weight. The code then simply charges
+    ``$m_x + 1$'': one extra ulp of $x$ provably covers $y$ and any
+    sticky remainder. No 128-bit arithmetic is needed, and the cost of
+    an astronomically misaligned addition is constant.
+  \item \textbf{Aligned addition.} Otherwise the operands are aligned
+    and summed in 128-bit arithmetic; with $k = \bitlen(\text{sum}) -
+    64$ the top 64 bits are kept and \emph{any} discarded nonzero bit
+    sets a sticky flag. The result mantissa is
+    $m_x' + \text{sticky}$ — this is the round-up: the kept part plus
+    one unit covers everything thrown away.
+  \item \textbf{Carry renormalization.} If the rounded-up mantissa
+    overflows past $2^{64}-1$ (\code{mag\_set\_carry}), the result is
+    renormalized to $m = 2^{63}$, $e + 1$ — again a round-up, since
+    $2^{64}$ was exceeded. If the exponent itself cannot grow
+    ($e = \code{INT64\_MAX}$), the mantissa saturates at
+    \code{UINT64\_MAX}: ``the result stays the largest magnitude
+    representable at this scale,'' still a valid round-up.
+  \end{itemize}
+
+\item[\code{rb\_mag\_mul\_up($x$, $y$)}] The rounded-up product: a
+  $64\times 64 \to 128$-bit product; for normalized inputs the product
+  bit-length lies in $[127, 128]$, so $k = \bitlen - 64 \in \{63, 64\}$,
+  and the sticky round-up proceeds exactly as in addition.
+
+\item[\code{rb\_mag\_mul\_2exp($k$)}] Exact scaling of a nonzero
+  magnitude by $2^{k}$ (exponent arithmetic saturating); used wherever
+  a radius must be rescaled by an exact power of two — for instance by
+  the hull half-width in \code{rb\_set\_interval} and by the
+  $10^{-d}$ factors of certified decimal output.
+
+\item[\code{rb\_mag\_cmp}] Exact order comparison: zero first, then
+  exponent, then mantissa. The mantissa comparison is valid precisely
+  because both normalized operands have bit~63 set, so the exponents
+  decide the order except within one normalization bin.
+
+\item[\code{rb\_mag\_from\_rz\_up($r$, $x$, $x_{\exp}$)}] The bridge
+  from arbitrary precision: the magnitude of $\lvert x\rvert\cdot
+  2^{x_{\exp}}$ for an \code{rz\_t} mantissa $x$, rounded up. Take the
+  top 64 bits — $s = \bitlen(x) - 64$, $m = x \gg s$ — and compute a
+  sticky flag over \emph{all} dropped bits (the shift remainder plus
+  every lower limb). The key inequality is the code's own comment:
+  \begin{quote}
+  \itshape
+  $m$ is normalized (bit 63 is bit $n{-}1$ of $x$); $m = x \gg s$, so
+  the weight of its LSB is $2^{(x_{\exp} + s)}$. Every dropped bit is
+  below that, so one ulp covers the sticky.
+  \end{quote}
+  Implementation: \code{rad += ulp(rad.e)} iff sticky.
+
+\end{description}
+
+\section{Exponent hygiene}
+
+Exponent arithmetic is \code{int64\_t} throughout, and the layer never
+lets it wrap. Two families of helpers exist
+(\code{src/ball/rb\_util.c}): \code{i64\_add/sub/mul\_checked}, which
+detect overflow and report it, and \code{i64\_add/sub\_clamped}, which
+saturate at $\pm\code{INT64\_MAX}$. The design note states why
+saturation is safe for radii:
+
+\begin{quote}
+\itshape
+A saturated exponent is always ``beyond everything'' and keeps interval
+reasoning conservative.
+\end{quote}
+
+A radius whose exponent has saturated is, by construction, larger than
+any magnitude the computation could legitimately need — the enclosure
+cannot be lost by wrapping an exponent around to the wrong side.
+
+\section{Soundness of the round-up}
+
+The whole rigor model rests on one lemma.
+
+\begin{lemma}[Round-up soundness]\label{lem:roundup}
+Let $V$ be the exact mathematical value of any radius expression
+built from the input radii and the magnitudes of the midpoints, and let
+$R$ be the result of evaluating that expression with the
+\code{rb\_mag\_t} algebra. Then $R \ge V$.
+\end{lemma}
+
+\begin{proof}
+By induction on the expression. Each leaf is an input radius or a
+midpoint magnitude, both represented exactly at their scale
+(\code{rb\_mag\_from\_u64\_up} and the exact normalization of
+\code{rb\_mag\_from\_rz\_up} lose nothing). Each binary operation
+returns the exact result rounded up: the aligned-addition path keeps
+the top 64 bits and adds one unit whenever any bit was dropped
+(sticky round-up); the half-ulp absorption path replaces the smaller
+operand by a full ulp of the larger, which dominates it by the
+$y < \tfrac12\ulp(x)$ argument; the carry path renormalizes an
+overflowed mantissa upward; the saturating paths return the largest
+representable magnitude at the saturated scale, which dominates every
+finite value. Composition of round-ups with exact leaves therefore
+dominates the exact composition.
+\end{proof}
+
+\begin{corollary}\label{cor:dominate}
+If an operation sets its output radius to a magnitude expression that
+is proven to dominate the true distance $\lvert x_{\text{true}} -
+\mu\rvert$, then the master invariant (I5) holds for the output ball —
+independently of what happened earlier, because the expression was
+built from the \emph{input radii}, which already dominate their own
+errors.
+\end{corollary}
+
+\begin{remark}
+The algebra is deliberately \emph{not} tight. Every operation may
+return more than the exact worst case (the sticky round-up adds a full
+unit; the absorption rule adds a full ulp; saturation adds an entire
+scale). This is the second design pillar in action: tightness would
+require the radius to shrink ``by luck'' somewhere, and a radius that
+is allowed to shrink is a radius that can be trusted to lie. The cost
+of the conservatism is at most a constant factor in the radius — which
+costs printing width, never correctness — and the guard bits of
+Section~\ref{sec:prec} recover the output accuracy.
+\end{remark}

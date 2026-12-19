@@ -1,0 +1,134 @@
+% =====================================================================
+\chapter{API Summary}\label{app:api}
+% =====================================================================
+
+This appendix is a compact reference to the public surface
+\code{include/rb.h}. Conventions, per the header: every function
+returns \code{rabin\_err\_t}; result arguments come first; all
+operations allow aliasing ($r = a$ or $r = b$); \code{prec} (working
+precision in bits for the midpoint) is the last parameter of every
+lossy operation; no function prints except the two output APIs.
+
+\section{Type and comparison result}
+
+\begin{capture}
+typedef struct {
+  rz_t     m;   /* midpoint mantissa (sign-magnitude), value m * 2^e   */
+  int64_t  e;   /* midpoint binary exponent                            */
+  uint64_t rm;  /* radius mantissa, always rounded up; 0 means exact   */
+  int64_t  re;  /* radius binary exponent                              */
+} rb_t;
+
+typedef enum {
+  RB_CMP_LESS    = -1,  /* every element of a below every element of b */
+  RB_CMP_GREATER =  1,  /* every element of a above every element of b */
+  RB_CMP_EQUAL   =  0,  /* both balls exact and equal                  */
+  RB_CMP_UNKNOWN =  2   /* order not determined (bands overlap)        */
+} rb_cmp_t;
+\end{capture}
+
+Exponent domain: $e, r_e \in
+[\code{RB\_EXP\_MIN}, \code{RB\_EXP\_MAX}] = [-2^{53}, 2^{53}]$;
+violations report \code{RABIN\_ERR\_OVERFLOW} rather than wrapping.
+
+\section{Function map}
+
+\begin{center}
+\small
+\begin{tabular}{@{}llp{7.6cm}@{}}
+\toprule
+Group & Function & Notes \\
+\midrule
+lifecycle & \code{rb\_init}, \code{rb\_init\_multi} & zero the struct; \code{multi}
+  is variadic, \code{NULL}-terminated \\
+ & \code{rb\_clear}, \code{rb\_clear\_multi} & free; zero-initialized
+  slots safe to clear unconditionally \\
+ & \code{rb\_swap} & exchange two balls \\
+\midrule
+construction & \code{rb\_set} & exact copy \\
+ & \code{rb\_round($r$, $a$, prec)} & \textbf{the only lossy
+  primitive}; discarded bits charged up; \code{prec} $\ge 1$ \\
+ & \code{rb\_set\_rz}, \code{rb\_set\_i64}, \code{rb\_set\_u64} &
+  exact integers, radius $0$ \\
+ & \code{rb\_set\_str} & exact terminating decimals \emph{only when
+  dyadic} (\code{"0.5"} yes, \code{"0.1"} rejected,
+  \code{INVALID\_ARG}) \\
+ & \code{rb\_set\_interval($r$, lo, hi, prec)} & hull: smallest ball
+  within 1 ulp at \code{prec} covering the closed hull of
+  $[\mathit{lo},\mathit{hi}]$ \emph{including their radii} (Prop.\,\ref{prop:hull}) \\
+\midrule
+arithmetic & \code{rb\_add}, \code{rb\_sub}, \code{rb\_mul},
+  \code{rb\_sqr} & radius: sums / three-term bound
+  (\eqref{eq:mulbound}) $+$ sticky \\
+ & \code{rb\_div($r$, $a$, $b$, prec)} & \textbf{pre:} $b$ excludes
+  zero, else \code{DIV\_BY\_ZERO} and poison \\
+ & \code{rb\_inv($r$, $a$, prec)} & same precondition; no poison on
+  entry (aliasing) \\
+ & \code{rb\_sqrt($r$, $a$, prec)} & \textbf{pre:} $a$ nonnegative,
+  else \code{INVALID\_ARG} and poison \\
+ & \code{rb\_pow\_u64($r$, $a$, $k$, prec)} & guarded binary
+  square-and-multiply \\
+\midrule
+exact ops & \code{rb\_neg}, \code{rb\_abs} & mantissa sign \\
+ & \code{rb\_mul\_2exp}, \code{rb\_div\_2exp} & exact scaling by
+  $2^{\pm k}$ (Prop.\,\ref{prop:scaling}) \\
+\midrule
+predicates & \code{rb\_is\_exact}, \code{rb\_is\_exact\_zero},
+  \code{rb\_contains\_zero}, \code{rb\_excludes\_zero},
+  \code{rb\_is\_pos}, \code{rb\_is\_nonneg}, \code{rb\_is\_neg},
+  \code{rb\_is\_nonpos} & \code{bool}; conservative — undecidable
+  answers \code{false} \\
+ & \code{rb\_contains($a$, $b$)}, \code{rb\_intersects($a$, $b$)},
+  \code{rb\_equal($a$, $b$)} & \code{bool}; \code{equal} requires both
+  balls exact \\
+ & \code{rb\_cmp($\ast$out, $a$, $b$)} & \code{rb\_cmp\_t};
+  \code{UNKNOWN} is a result \\
+\midrule
+output & \code{rb\_rel\_accuracy\_bits} & certified bits,
+  \code{INT64\_MAX} for exact; clamped at $0$ \\
+ & \code{rb\_to\_string($a$, digits, out, cap)} & exact debug form
+  \code{"m*2\textasciicircum e +/- rm*2\textasciicircum re"}; \code{digits} ignored \\
+ & \code{rb\_get\_decimal} & \code{"[-]int.frac +/- <1e-k"} with
+  proved bound; exact balls print full dyadic expansion \\
+ & \code{rb\_print} & decimal rendering to stdout; raw-form fallback
+  beyond the caps \\
+\midrule
+constants & \code{rb\_set\_pi}, \code{rb\_set\_ln2},
+  \code{rb\_set\_e}, \code{rb\_set\_gamma} & cached lazily;
+  \code{prec} $1 \dots 2^{40}$; $\gamma$ accuracy honestly capped
+  near 230 bits; \textbf{not thread-safe} \\
+ & \code{rb\_clear\_constants} & free the registry \\
+\midrule
+transcendentals & \code{rb\_exp($r$, $x$, prec)} & \textbf{post-reduction}
+  $|y| < 1$ provable, else \code{INVALID\_ARG};
+  \code{prec} $\le 2^{16}$ \\
+ & \code{rb\_ln($r$, $a$, prec)} & \textbf{pre:} \code{rb\_is\_pos}
+  and $|z| < 3/4$ band, else \code{INVALID\_ARG};
+  \code{prec} $\le 2^{16}$ \\
+ & \code{rb\_agm($r$, $a$, $b$, prec)} & \textbf{pre:} both strictly
+  positive; returns the certified bracket
+  $[\,G.\mathit{lo}, A.\mathit{hi}\,]$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Error codes}
+
+\begin{center}
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+\code{RABIN\_ERR\_NULL\_PTR} ($-1$) & a pointer argument is \code{NULL} \\
+\code{RABIN\_ERR\_OUT\_OF\_MEMORY} ($-2$) & allocation failure \\
+\code{RABIN\_ERR\_DIV\_BY\_ZERO} ($-3$) & divisor not provably nonzero \\
+\code{RABIN\_ERR\_OVERFLOW} & exponent, shift, span, or series cap \\
+\code{RABIN\_ERR\_INVALID\_ARG} ($-5$) & bad arguments, non-dyadic
+decimal, domain violation \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Every error path of a result-producing function poisons the result to
+the exact zero ball $0 \pm 0$ (with the documented
+\code{rb\_inv} exception). Warnings in the header apply: this is not
+constant-time and is not intended for cryptography.

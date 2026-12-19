@@ -1,0 +1,257 @@
+% =====================================================================
+\chapter{Constants and the AGM}\label{ch:constants}
+% =====================================================================
+
+\section{The fixed-point methodology}
+
+Every constant in \code{src/ball/rb\_constants.c} is produced by the
+same recipe, stated in the file header:
+
+\begin{quote}
+\itshape
+Every constant is produced by a fixed-point series with a rigorous
+tail bound: the integer partial sum $S$ at scale $2^{-w}$ is computed
+with every floor biasing the sum \textbf{down} by a known number of
+units, the tail bound is added in the same units, and the final pack
+to \code{prec} midpoint bits only adds ulp charges. The result is a
+valid ball; no floating point is involved.
+\end{quote}
+
+The unit of account is one bit at scale $2^{-w}$: each integer floor
+$\lfloor \cdot \rfloor$ in the series biases the partial sum down by
+less than one unit — and the code knows \emph{how many} floors it
+executes, so it charges exactly that many. The tail of the series is
+bounded by a proven inequality and converted to the same units. The
+packer \code{pack\_units} then compresses the pair
+$(T \pm \mathit{units})\cdot 2^{-w}$ into a \code{prec}-bit ball:
+shift $= \max(0, \bitlen(T) - \code{prec})$; the radius units are
+rescaled by a ceiling, $\mathit{units} \leftarrow
+\lceil \mathit{units}/2^{\code{shift}}\rceil$, plus one unit for the
+mantissa shift's sticky bit; the final exponent is
+$\code{shift} - w$. The contract (the code's own comment): the packed
+ball satisfies the enclosure because ``the dropped sticky bit and the
+radius rounding are charged to the radius.''
+
+\section{\texorpdfstring{$\pi$}{pi} via BBP}\label{sec:pi}
+
+The library's $\pi$ uses the Bailey--Borwein--Plouffe series
+\cite{BBP97} — not the AGM route (Section~\ref{sec:agm} explains why
+that is a deliberate choice):
+\begin{equation}
+\pi \;=\; \sum_{k\ge 0} \frac{1}{16^{k}}
+\left( \frac{4}{8k+1} - \frac{2}{8k+4} - \frac{1}{8k+5}
+       - \frac{1}{8k+6} \right).
+\end{equation}
+
+At scale $2^{w}$ the loop runs $k = 0 \ldots K$ with $K = \lfloor w/4
+\rfloor$, keeping $P = 2^{w-4k}$ (each iteration's right shift
+$P \gg 4$ is exact) and accumulating the four terms as
+$\lfloor P/(8k+1)\rfloor\cdot 4 - \lfloor P/(8k+4)\rfloor\cdot 2 -
+\lfloor P/(8k+5)\rfloor - \lfloor P/(8k+6)\rfloor$. The bias account:
+
+\begin{itemize}[leftmargin=*,nosep]
+\item \textbf{Floor bias.} Each of the four floors biases the sum down
+  by less than one unit; the code charges $8$ units per term — a $2\times$
+  safety factor over the proven $<4$ — totaling $8(K+1)$.
+\item \textbf{Tail.} The positive terms satisfy $t_k \le 4\cdot
+  16^{-k}$, so
+  \begin{equation}
+  \sum_{k>K} t_k \;\le\; \frac{4\cdot 16^{-(K+1)}}{1 - \frac{1}{16}}
+  \;=\; \frac{64}{15}\cdot 16^{-(K+1)}.
+  \end{equation}
+  In scale units, with $r = w - 4K \in \{0,1,2,3\}$:
+  $\frac{64}{15}\cdot 16^{-(K+1)}\cdot 2^{w} = 2^{r+2}/15$ units,
+  charged as $\lceil 2^{r+2}/15\rceil$, computed in integers as
+  $(4 \ll r)/15 + 1$ — floor-plus-one, provably $\ge$ the ceiling.
+\end{itemize}
+
+Total charge: $\mathit{units} = 8(K+1) + \mathit{tail} + 1$.
+
+\section{\texorpdfstring{$\ln 2$ and $e$}{ln 2 and e}}
+
+$\ln 2$ uses the binary-logarithm series $\ln 2 = \sum_{k\ge 1}
+2^{-k}/k$: at scale $2^{w}$, $K = w$ terms with $P = 2^{w-k}$ (exact
+right shifts), each term $\lfloor P/k \rfloor$ contributing one unit of
+floor bias ($w$ units total), and the tail
+$\sum_{k>w} 2^{-k}/k < 2^{-w}$ contributing one more:
+$\mathit{units} = w + 1$.
+
+$e$ uses the factorial identity $e = A/N! + R$ with
+$A = \sum_{k=0}^{N} N!/k!$ and $0 < R < 1/(N\cdot N!)$. The code finds
+the minimal $N$ with $N! \ge 2^{w}$, builds $A$ by the \emph{exact}
+Horner recurrence $q \gets q\cdot j + 1$ for $j = 1 \ldots N$ (pure
+integer arithmetic, no rounding), and takes
+$T = \lfloor A\cdot 2^{w}/N! \rfloor$ by \code{rz\_divmod} — one floor,
+one unit. The tail satisfies $R < 1/(N\cdot N!) < 2^{-w}$ since
+$N! \ge 2^{w}$ — one unit. Total: $\mathit{units} = 3$ (one unit of
+slack over the two charges).
+
+\section{\texorpdfstring{$\gamma$}{gamma} via Euler--Maclaurin, and an honest ceiling}
+
+The Euler constant uses the Euler--Maclaurin expansion at the fixed
+order $N = 2^{13}$ (\code{RB\_GAMMA\_N\_BITS} $= 13$):
+\begin{equation}
+\gamma \;=\; H_N - \ln N - \frac{1}{2N}
+  + \sum_{k=1}^{8} \frac{B_{2k}}{2k\,N^{2k}} + R,
+\end{equation}
+with $H_N = \sum_{k=1}^{N} 1/k$ and the Bernoulli coefficients
+$+\tfrac{1}{12},\ -\tfrac{1}{120},\ +\tfrac{1}{252},\ -\tfrac{1}{240},\
++\tfrac{1}{132},\ -\tfrac{691}{32760},\ +\tfrac{1}{12},\
+-\tfrac{3617}{8160}$. The bias account at scale $2^{w}$:
+
+\begin{itemize}[leftmargin=*,nosep]
+\item $H_N$ as $\sum \lfloor 2^{w}/k \rfloor$: one floor per term,
+  $N = 2^{13}$ units total;
+\item $\ln N = 13\ln 2$ from \code{ln2\_fixed} at the same scale: its
+  own bias-plus-tail $lu$ scaled by 13, plus one unit for the
+  subtraction (the error of a subtracted downward-biased quantity is
+  upward for the sum);
+\item $-1/(2N) = -2^{w-14}$: exact at this scale (the working
+  precision is floored at $64$ by \code{const\_get}, so $w \ge 14$);
+\item the eight correction terms, each one floor: $+8$ units;
+\item \textbf{the remainder.} The first omitted term is
+  $B_{18}/(18\,N^{18})$ with $B_{18} = 43867/510$; by the Stieltjes
+  sign bound for the digamma expansion,
+  \begin{equation}
+  |R| \;\le\; \frac{43867/510}{18\cdot 2^{234}}
+  \;=\; \frac{43867}{9180}\cdot 2^{-234} \;<\; 4.78\cdot 2^{-234}.
+  \end{equation}
+  For $w > 234$ the code charges
+  $\lceil 43867\cdot 2^{w-234}/9180\rceil$ units, computed as
+  $(43867 \ll \mathit{sh} + 9179)/9180 + 1$ with
+  $\mathit{sh} = w - 234 \le 46$, so the intermediate fits a
+  \code{uint64\_t}.
+\end{itemize}
+
+The ceiling this produces is \emph{mathematical, not
+implementation}: because the remainder is pinned at about $2^{-234}$
+\emph{regardless of $w$}, the rigorous accuracy of $\gamma$ saturates
+near $230$--$234$ bits. The working scale is capped accordingly at
+\code{RB\_GAMMA\_MAX\_W} $= 280$, and the returned ball
+``still rigorously reports the achieved (capped) accuracy.'' The
+library demonstrates this honestly — requesting $\gamma$ at
+\code{prec = 512} yields:
+
+\begin{example}[Captured output: honest ceiling]
+\begin{capture}
+== gamma @ 512 requested (accuracy honestly capped)
+   acc = 231 bits
+   0.577215664901532860606512090082402431042159335939923598805767234884867 +/- <1e-68
+\end{capture}
+The ball was asked for 512 bits and reports 231 — the Stieltjes
+remainder, not the code, is what stops it. A full-precision $\gamma$
+via binary splitting is listed as future work.
+\end{example}
+
+\section{The lazy cache}\label{sec:cache}
+
+The four constants live in lazily-initialized global slots with cached
+precisions. Zero-initialized slots are safe to \code{rb\_clear()}
+unconditionally — ``the cached precision is the only state that
+matters'' — and \code{rb\_clear\_constants()} frees everything. The
+cache is \emph{not thread-safe} (Chapter~\ref{ch:policy}). The access
+contract \code{const\_get} implements two cases:
+
+\begin{itemize}[leftmargin=*,nosep]
+\item \textbf{Hit} (\code{slot\_prec} $\ge \code{prec}$): serve the
+  \emph{finer} cached constant via \code{rb\_round($r$, slot, prec)} —
+  rounding outward preserves the enclosure and keeps mantissa and
+  radius sized to the request. Since a tighter ball is always a valid
+  answer, only requests \emph{above} the cached precision recompute.
+\item \textbf{Miss}: work at $w = \code{prec} + g(\code{prec}) + 8$,
+  clamped to $[64, \code{wcap}]$ — the floor of $64$ so every derived
+  shift stays integral; \code{wcap} is
+  \code{RB\_CONST\_MAX\_PREC} $= 2^{40}$ for $\pi$, $\ln 2$, $e$, and
+  \code{RB\_GAMMA\_MAX\_W} $= 280$ for $\gamma$. Run the series,
+  \code{pack\_units} into the slot, copy out; the cached precision is
+  updated only on success.
+\end{itemize}
+
+\section{The arithmetic--geometric mean}\label{sec:agm}
+
+\code{rb\_agm} (\code{src/ball/rb\_constants.c}) computes the
+Gauss AGM of two positive balls, and its error bound is the iteration
+itself.
+
+\begin{proposition}[The AGM sandwich]
+For the true iterates $a_{n+1} = (a_n + g_n)/2$,
+$g_{n+1} = \sqrt{a_n g_n}$ started from any positive pair,
+\begin{equation}
+a_n \;\ge\; \mathrm{AGM}(a_0, b_0) \;\ge\; g_n
+\qquad \text{for every } n,
+\end{equation}
+and $a_n - g_n \to 0$ quadratically.
+\end{proposition}
+
+The routine maintains \emph{balls} $A_n \supseteq a_n$ and
+$G_n \supseteq g_n$. Since every ball operation is an inclusion and
+every truncation is charged, containment is inductive, and therefore
+
+\begin{equation}
+\mathrm{AGM} \;\in\; [\,G_n.\mathit{lo},\; A_n.\mathit{hi}\,]
+\qquad \text{for every } n,
+\end{equation}
+
+a rigorous bracket at all times — the two-sided convergence of Gauss's
+AGM \emph{is} the error bound. The seeds are the two input balls
+($A \gets a$, $G \gets b$; there is no fixed seed).
+
+\textbf{The tight product interval.} One implementation detail makes
+the iteration work at all. The geometric step needs
+$\sqrt{A\cdot G}$, and \code{rb\_sqrt} rejects any argument band that
+is not provably nonnegative. A naive \code{rb\_mul($A$, $G$)} would
+have a radius reaching zero (the product bound
+\eqref{eq:mulbound} is loose near the diagonal, where $A \approx G$),
+and the square root would refuse. The code instead exploits the
+positivity of all four scalar bounds: because every bound is positive,
+the \emph{endpoint products are the true minimum and maximum} of the
+product set,
+\begin{equation}
+P \;=\; [\,A.\mathit{lo}\cdot G.\mathit{lo},\;
+        A.\mathit{hi}\cdot G.\mathit{hi}\,],
+\end{equation}
+built as \emph{exact} balls and merged via
+\code{rb\_set\_interval} — ``so the sqrt argument stays provably
+nonnegative even when \code{rb\_mul}'s loose radius would touch
+zero.'' The iteration then runs $G \gets \sqrt{P}$,
+$A \gets (A+G)/2$ (the halving an exact
+\code{rb\_div\_2exp} by one).
+
+\textbf{Convergence test and cap.} With $D \gets A - G$ (the true gap
+ball), the iteration stops when the gap is below the rounding floor —
+$\ue(D) < \ue(A) - t + 12$, i.e.\ the gap ball sits a few ulps below
+the working ulp, ``radii are then all at the rounding floor'' — or
+when $D$ is exactly zero. An iteration cap
+$n_{\max} = 100 + 2\,\bitlen(t) + \mathit{uediff}$, with
+$\mathit{uediff} = |\ue(a) - \ue(b)|$ clamped at $2000$, scales to the
+input disparity so ``extreme starts degrade, not hang''; if the cap is
+exhausted, the bracket is \emph{still rigorous} — just looser. The
+final step is \code{rb\_set\_interval($r$, $G$, $A$, prec)}: the
+certified enclosure of the AGM at the requested precision.
+
+\begin{example}[Captured output: the bracket is the error bound]
+AGM$(1, \sqrt{2})$, raw form at two precisions (the square-root seed
+is computed at 128 bits in both runs):
+\begin{capture}
+== AGM(1,sqrt2) @ 64, raw
+   11050893137290878307*2^-63 +/- 9223372041735676673*2^-126
+== AGM(1,sqrt2) @ 256, raw
+   69367580489661333221472490263006755118844148798859267479765412395456099876235*2^-255
+   +/- 16974157923823761556*2^-192
+== AGM(1,sqrt2) @ 256
+   acc = 129 bits
+   1.19814023473559220743992249228032387822 +/- <1e-37
+\end{capture}
+Read the second run carefully: the request was 256 bits, but the
+certified accuracy is 129 — the seed $\sqrt{2}$ was computed at only
+128 bits, and its radius dominates the bracket. The ball never claims
+more than its inputs support: garbage in, \emph{honest} garbage out.
+The value $1.19814\ldots$ is $\mathrm{AGM}(1,\sqrt{2})$; the
+Brent--Salamin algorithm evaluates $\pi$ from AGM iterates with
+quadratic convergence \cite{Sal76,BB87}, and \code{rb\_agm} is the
+certified building block such a formula is constructed on. The
+library's own $\pi$ constant uses BBP instead
+(Section~\ref{sec:pi}) — a deliberate choice: the BBP series has a
+one-line tail bound, while the AGM route drags in the iteration's
+bracket bookkeeping for every constant digit.
+\end{example}
