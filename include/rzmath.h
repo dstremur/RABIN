@@ -42,7 +42,7 @@ i64 rz_jacobi(const rz_t* a, const rz_t* m);
  * odd.
  *
  * @par Algorithm Reference:
- * H. Cohen, "A Course in Computational Algebraic Number Theory,"
+ * H. Cohen [1], "A Course in Computational Algebraic Number Theory,"
  * Springer-Verlag, Berlin, 1993, p. 29, Algorithm 1.4.10.
  * @see rz_jacobi()
  */
@@ -84,11 +84,12 @@ i64 rz_kronecker(const rz_t* a, const rz_t* b);
  * p\f$), or RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * A. Tonelli, "Solution generale de l'equation \f$i^{i} = n \pmod{p}\f$,"
- * Rendiconti del Circolo Matematico di Palermo, vol. 11, 1891.
- * D. E. Shanks, "Solving the Congruence \f$g^x \equiv a \pmod{p}\f$," in
- * Proceedings of the First Symposium on Symbolic and Algebraic
- * Computation, ACM, 1971.
+ * A. Tonelli [5], "Bemerkung über die Auflösung quadratischer
+ * Congruenzen," Nachrichten von der Königl. Gesellschaft der
+ * Wissenschaften zu Göttingen (1891), 344–346; D. Shanks [6], "Five
+ * number-theoretic algorithms," Proc. Second Manitoba Conference on
+ * Numerical Mathematics (1973), 51–70; Handbook of Applied
+ * Cryptography [2], Algorithm 3.34.
  * @see rz_mod_exp(), rz_jacobi()
  */
 rabin_err_t rz_tonelli_shanks(rz_t* r, const rz_t* n, const rz_t* p);
@@ -181,7 +182,7 @@ rabin_err_t rz_gcd(rz_t* d, const rz_t* a, const rz_t* b);
  * RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * H. Cohen, "A Course in Computational Algebraic Number Theory,"
+ * H. Cohen [1], "A Course in Computational Algebraic Number Theory,"
  * Springer-Verlag, Berlin, 1993, p. 15 (Algorithm 1.3.4).
  * @see rz_gcd(), rz_gcd_lehmer()
  */
@@ -212,10 +213,11 @@ rabin_err_t rz_gcd_binary(rz_t* d, const rz_t* a, const rz_t* b);
  * RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * D. H. Lehmer, "Euclid's algorithm for great numbers," American
- * Mathematical Monthly, vol. 45, 1938.
- * D. E. Knuth, "The Art of Computer Programming, Vol. 2: Seminumerical
- * Algorithms," 3rd ed., Addison-Wesley, 1997, Algorithm 4.5.2B.
+ * D. H. Lehmer [8], "Euclid's algorithm for large numbers," American
+ * Mathematical Monthly 45 (1938), 227–233.
+ * D. E. Knuth [3], "The Art of Computer Programming, Vol. 2:
+ * Seminumerical Algorithms," 3rd ed., Addison-Wesley, 1997,
+ * Algorithm 4.5.2B.
  * @see rz_gcd(), rz_gcd_extended_lehmer()
  */
 rabin_err_t rz_gcd_lehmer(rz_t* d, const rz_t* a, const rz_t* b);
@@ -300,11 +302,55 @@ rabin_err_t rz_gcd_extended(rz_t* u, rz_t* v, rz_t* d, const rz_t* a,
  * RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * D. E. Knuth, "The Art of Computer Programming, Vol. 2: Seminumerical
- * Algorithms," 3rd ed., Addison-Wesley, 1997, Algorithm 4.5.2B.
+ * D. E. Knuth [3], "The Art of Computer Programming, Vol. 2:
+ * Seminumerical Algorithms," 3rd ed., Addison-Wesley, 1997,
+ * Algorithm 4.5.2B.
  * @see rz_gcd_extended(), rz_gcd_lehmer(), rz_mod_inverse()
  */
 rabin_err_t rz_gcd_extended_lehmer(rz_t* u, rz_t* v, rz_t* d, const rz_t* a,
+                                   const rz_t* b);
+
+/**
+ * @brief Extended GCD via the binary (Stein + Bézout) algorithm.
+ *
+ * Algorithm 14.61: the common power of two is factored out first, then
+ * the pair \f$(u, v)\f$ is driven by halving (with parity-corrected
+ * coefficient updates \f$(A+y)/2, (B-x)/2\f$, exact whenever the update
+ * branch is taken) and subtraction until \f$u = 0\f$; the Bézout
+ * cofactors of the reduced pair are \f$(C, D)\f$ and
+ * \f$\gcd = 2^k v\f$. Operates on magnitudes like rz_gcd_binary(); the
+ * signs of the inputs are re-applied to the cofactors so that
+ * \f$u \cdot a + v \cdot b = d \ge 0\f$ holds for the original signed
+ * inputs (GMP convention).
+ *
+ * Zero handling follows rz_gcd_extended(): \f$\gcd(0, 0) = 0\f$ with
+ * \f$(u, v) = (1, 0)\f$; \f$\gcd(a, 0) = |a|\f$ with
+ * \f$(u, v) = (\operatorname{sgn} a, 0)\f$; symmetric for
+ * \f$(0, b)\f$.
+ *
+ * Complexity:
+ *   - Time: \f$O(n^2)\f$ word operations for \f$n\f$-word operands (same
+ *     order as rz_gcd_binary(), plus the cofactor updates)
+ *   - Auxiliary memory: \f$O(\max(a, b))\f$ limbs
+ *   - Output memory: \f$O(\max(a, b))\f$ limbs per result
+ *
+ * @param[out] u Receives the Bézout coefficient of \f$a\f$.
+ * @param[out] v Receives the Bézout coefficient of \f$b\f$.
+ * @param[out] d Receives \f$\gcd(a, b) \ge 0\f$.
+ * @param[in]  a First operand.
+ * @param[in]  b Second operand.
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR /
+ * RABIN_ERR_OUT_OF_MEMORY.
+ *
+ * @pre @p u, @p v, and @p d must not alias @p a or @p b (the outputs
+ *      are written while @p a and @p b are still read).
+ *
+ * @par Algorithm Reference:
+ * Handbook of Applied Cryptography [2], Algorithm 14.61 (binary extended
+ * GCD).
+ * @see rz_gcd_extended(), rz_gcd_binary(), rz_gcd_extended_lehmer()
+ */
+rabin_err_t rz_gcd_extended_binary(rz_t* u, rz_t* v, rz_t* d, const rz_t* a,
                                    const rz_t* b);
 
 /**
@@ -331,12 +377,145 @@ rabin_err_t rz_gcd_extended_lehmer(rz_t* u, rz_t* v, rz_t* d, const rz_t* a,
  * RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * H. Cohen, "A Course in Computational Algebraic Number Theory,"
+ * H. Cohen [1], "A Course in Computational Algebraic Number Theory,"
  * Springer-Verlag, Berlin, 1993, p. 34, Algorithm 1.3.5.
  * @see rz_tonelli_shanks()
  */
 rabin_err_t rz_cornacchia(rz_t* x, rz_t* y, const rz_t* p, const rz_t* d);
 
+/**
+ * @brief Both square roots of \f$a\f$ modulo the prime \f$p\f$ via the
+ * Lucas-sequence variant of Cipollas' algorithm.
+ *
+ * Let \f$n_l =\f$ p->size, measured in 64-bit limbs.
+ *
+ * Picks a random \f$b \in [1, p - 1]\f$ until the discriminant
+ * \f$b^2 - 4a\f$ is a quadratic nonresidue modulo \f$p\f$ (Jacobi symbol
+ * \f$-1\f$), which puts the roots of \f$x^2 - bx + a\f$ in the quadratic
+ * extension \f$\GF{p^2}\f$. With \f$n = (p - 1)/2\f$ it then computes the
+ * Lucas pair \f$(U_n, V_n)\f$ for \f$P = b\f$, \f$Q = a\f$ modulo \f$p\f$
+ * via rz_lucas_mod(). Since \f$a^{(p-1)/2} \equiv 1\f$ (Euler's criterion
+ * for a quadratic residue), the identity
+ * \f$V_n^2 - (b^2 - 4a)\,U_n^2 = 4\,a^n \equiv 4\f$ together with the
+ * nonresidue discriminant forces \f$r = -a \cdot U_n \bmod p\f$ to satisfy
+ * \f$r^2 \equiv a \pmod p\f$; the conjugate root is \f$-r \bmod p\f$.
+ * Which of the two roots is returned in @p r depends on the random \f$b\f$
+ * drawn, so the result is not canonical.
+ *
+ * Complexity:
+ *   - Time: expected 2 draws for the nonresidue search, each one
+ *     \f$O(n_l^2)\f$ Jacobi symbol; the rz_lucas_mod() chain is
+ *     \f$O(\log p)\f$ modular multiplications
+ *   - Auxiliary memory: \f$O(n_l)\f$ limbs for temporaries
+ *   - Output memory: \f$O(n_l)\f$ limbs per root
+ *
+ * @param[out] r     A square root of \f$a \bmod p\f$ in \f$[0, p)\f$.
+ * @param[out] neg_r The conjugate root \f$-r \bmod p\f$ in \f$[0, p)\f$.
+ * @param[in]  p     Odd prime modulus, \f$p \ge 5\f$.
+ * @param[in]  a     Value whose square root is computed; must be a
+ *                   quadratic residue in \f$[0, p)\f$.
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
+ * RABIN_ERR_INVALID_ARG (\f$p\f$ even or \f$p < 5\f$, or the nonresidue
+ * search exhausts its trial cap — a sign the inputs violate the
+ * preconditions), or RABIN_ERR_OUT_OF_MEMORY.
+ *
+ * @pre @p r and @p neg_r must not alias @p p or @p a (the roots are
+ *      derived from intermediates while @p p and @p a are still read).
+ *
+ * @par Algorithm Reference:
+ * Handbook of Applied Cryptography [2], Algorithm 3.39 (Cipollas' algorithm for
+ * square roots modulo a prime, Lucas-sequence form).
+ * @see rz_jacobi(), rz_lucas_mod()
+ */
 rabin_err_t rz_sqrt_mod_p(rz_t* r, rz_t* neg_r, const rz_t* p, const rz_t* a);
+
+/**
+ * @brief Square roots of \f$a\f$ modulo the prime \f$p\f$ using the
+ * fast case analysis for \f$p \equiv 3 \pmod 4\f$ and
+ * \f$p \equiv 5 \pmod 8\f$.
+ *
+ * Let \f$n_l =\f$ p->size, measured in 64-bit limbs.
+ *
+ * Dispatches on \f$p \bmod 8\f$:
+ *
+ *   - \f$p \equiv 3 \pmod 4\f$: \f$r = a^{(p+1)/4} \bmod p\f$ (one
+ *     modular exponentiation);
+ *   - \f$p \equiv 5 \pmod 8\f$: \f$d = a^{(p-1)/4} \bmod p \in \{1,
+ *     p-1\}\f$; if \f$d = 1\f$ then \f$r = a^{(p+3)/8} \bmod p\f$, else
+ *     \f$r = (2a) \cdot (4a)^{(p-5)/8} \bmod p\f$;
+ *   - otherwise (\f$p \equiv 1 \pmod 4\f$): falls back to
+ *     rz_tonelli_shanks().
+ *
+ * The conjugate root \f$-r \bmod p\f$ is returned in @p neg_r; which of
+ * the two roots lands in @p r depends on the algorithm path, so the
+ * result is not canonical.
+ *
+ * Complexity:
+ *   - Time: \f$O(n_l^2 \log p)\f$ for the modular exponentiations of the
+ *     fast paths (the fallback costs what rz_tonelli_shanks() costs)
+ *   - Auxiliary memory: \f$O(n_l)\f$ limbs for temporaries
+ *   - Output memory: \f$O(n_l)\f$ limbs per root
+ *
+ * @param[out] r     A square root of \f$a \bmod p\f$ in \f$[0, p)\f$.
+ * @param[out] neg_r The conjugate root \f$-r \bmod p\f$ in \f$[0, p)\f$.
+ * @param[in]  p     Odd prime modulus, \f$p \ge 3\f$.
+ * @param[in]  a     Value whose square root is computed; a quadratic
+ *                   residue modulo \f$p\f$.
+ * @return RABIN_SUCCESS on success (including \f$a = 0\f$, which yields
+ * \f$r = \text{neg\_r} = 0\f$), or RABIN_ERR_NULL_PTR,
+ * RABIN_ERR_INVALID_ARG (\f$p\f$ even or \f$p < 3\f$, or \f$a\f$ is not
+ * a quadratic residue — Jacobi symbol \f$\ne 1\f$), or
+ * RABIN_ERR_OUT_OF_MEMORY.
+ *
+ * @pre @p r and @p neg_r must not alias @p p or @p a.
+ *
+ * @par Algorithm Reference:
+ * Handbook of Applied Cryptography [2], Algorithms 3.36 (\f$p \equiv 3 \pmod
+ * 4\f$) and 3.37 (\f$p \equiv 5 \pmod 8\f$).
+ * @see rz_tonelli_shanks(), rz_sqrt_mod_p(), rz_jacobi()
+ */
+rabin_err_t rz_sqrt_mod_p_fast(rz_t* r, rz_t* neg_r, const rz_t* p,
+                               const rz_t* a);
+
+/**
+ * @brief The four square roots of \f$a\f$ modulo \f$n = p \cdot q\f$
+ * given the prime factors \f$p\f$ and \f$q\f$.
+ *
+ * Let \f$n_l =\f$ n->size, measured in 64-bit limbs.
+ *
+ * Computes the two roots \f$(r, -r)\f$ of \f$a\f$ modulo \f$p\f$ and the
+ * two roots \f$(s, -s)\f$ modulo \f$q\f$ (each via rz_sqrt_mod_p_fast()),
+ * finds \f$c p + d q = 1\f$ with rz_gcd_extended(), and combines:
+ * \f$x = (r\,d\,q + s\,c\,p) \bmod n\f$ solves \f$x \equiv r \pmod p\f$,
+ * \f$x \equiv s \pmod q\f$, and \f$y = (r\,d\,q - s\,c\,p) \bmod n\f$
+ * solves \f$y \equiv r \pmod p\f$, \f$y \equiv -s \pmod q\f$. The four
+ * roots of \f$a\f$ modulo \f$n\f$ are \f$\pm x, \pm y\f$.
+ *
+ * Complexity:
+ *   - Time: two rz_sqrt_mod_p_fast() calls plus one extended GCD and a
+ *     constant number of \f$O(n_l^2)\f$ multiplications
+ *   - Auxiliary memory: \f$O(n_l)\f$ limbs for temporaries
+ *   - Output memory: \f$O(n_l)\f$ limbs per root
+ *
+ * @param[out] x Receives one pair of conjugate roots (\f$\pm x\f$).
+ * @param[out] y Receives the other pair (\f$\pm y\f$).
+ * @param[in]  a Value whose square root is computed; a quadratic residue
+ *               modulo \f$n\f$.
+ * @param[in]  n Modulus; must equal \f$p \cdot q\f$.
+ * @param[in]  p First prime factor of \f$n\f$.
+ * @param[in]  q Second prime factor of \f$n\f$ (coprime to \f$p\f$).
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
+ * RABIN_ERR_INVALID_ARG (\f$n \ne p \cdot q\f$, \f$\gcd(p, q) \ne 1\f$,
+ * or a nonresidue input reaching the root computations), or
+ * RABIN_ERR_OUT_OF_MEMORY.
+ *
+ * @pre @p x and @p y must not alias @p a, @p n, @p p, or @p q.
+ *
+ * @par Algorithm Reference:
+ * Handbook of Applied Cryptography [2], Algorithm 3.44.
+ * @see rz_sqrt_mod_p_fast(), rz_tonelli_shanks(), rz_gcd_extended()
+ */
+rabin_err_t rz_sqrt_mod_crt(rz_t* x, rz_t* y, const rz_t* a, const rz_t* n,
+                            const rz_t* p, const rz_t* q);
 
 #endif

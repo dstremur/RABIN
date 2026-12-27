@@ -32,6 +32,16 @@ typedef struct {
    */
 } rz_mont_ctx;
 
+typedef struct {
+  rz_t m;  /* modulus (m >= 2, exactly k = m.size limbs) */
+  rz_t mu; /* mu = floor(b^(2k) / m), b = 2^64           */
+  /*
+   * Threading: the context is read-only after initialization, so one
+   * rz_barrett_ctx_t may be shared by any number of threads (rz_barrett_redc()
+   * uses only caller-local scratch).
+   */
+} rz_barrett_ctx_t;
+
 extern rz_t RZ_ONE;
 extern rz_t RZ_TWO;
 extern rz_t RZ_ZERO;
@@ -183,7 +193,27 @@ int rz_is_even(const rz_t* n);
  */
 bool rz_is_zero(const rz_t* a);
 
+/**
+ * @brief Store the smaller of two bignums in \f$m\f$: \f$m = \min(a, b)\f$.
+ *
+ * Compares @p a and @p b with the signed comparison rz_cmp() and copies
+ * the smaller one into @p m; on a tie, @p a is copied.
+ *
+ * Complexity:
+ *   - Time: \f$O(n)\f$ for the comparison of \f$n\f$-limb operands, plus
+ *     the copy
+ *   - Auxiliary memory: \f$O(1)\f$
+ *   - Output memory: \f$O(n)\f$ limbs
+ *
+ * @param[out] m Receives \f$\min(a, b)\f$. May alias @p a or @p b.
+ * @param[in]  a First operand.
+ * @param[in]  b Second operand.
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR /
+ * RABIN_ERR_OUT_OF_MEMORY.
+ * @see rz_cmp(), rz_copy()
+ */
 rabin_err_t rz_min(rz_t* m, const rz_t* a, const rz_t* b);
+
 /**
  * @brief Test whether a rz_t equals a 64-bit signed integer.
  *
@@ -891,9 +921,9 @@ rabin_err_t rz_mul_school(rz_t* r, const rz_t* a, const rz_t* b);
  * RABIN_ERR_OUT_OF_MEMORY / RABIN_ERR_OVERFLOW.
  *
  * @par Algorithm Reference:
- * C. M. Cooley and J. W. Tukey, "An Algorithm for the Machine
- * Calculation of Complex Fourier Series," Mathematics of Computation,
- * vol. 19, no. 90, 1965.
+ * C. M. Cooley and J. W. Tukey [20], "An Algorithm for the Machine
+ * Calculation of Complex Fourier Series," Mathematics of Computation
+ * 19 (1965), 297–301.
  * @see rz_mul(), rz_sqr()
  */
 rabin_err_t rz_mul_fast(rz_t* res, const rz_t* a, const rz_t* b);
@@ -1009,8 +1039,9 @@ rabin_err_t rz_div_euclid(rz_t* q, const rz_t* a, const rz_t* b);
  * or RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * D. E. Knuth, "The Art of Computer Programming, Vol. 2: Seminumerical
- * Algorithms," 3rd ed., Addison-Wesley, 1997, Algorithm 4.3.1D.
+ * D. E. Knuth [3], "The Art of Computer Programming, Vol. 2:
+ * Seminumerical Algorithms," 3rd ed., Addison-Wesley, 1997,
+ * Algorithm 4.3.1D.
  */
 rabin_err_t rz_divmod(rz_t* q, rz_t* r, const rz_t* a, const rz_t* b);
 
@@ -1083,8 +1114,8 @@ rabin_err_t rz_newton_div(rz_t* q, const rz_t* a, const rz_t* d);
  * RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * M. Jebelean, "A Fast Divmod Algorithm Based on Number Theoretic
- * Transform," IEEE Transactions on Computers, vol. 47, no. 7, 1998.
+ * T. Jebelean [27], "An algorithm for exact division," Journal of
+ * Symbolic Computation 15 (1993), 169–180.
  */
 rabin_err_t rz_div_exact(rz_t* q, const rz_t* a, const rz_t* b);
 
@@ -1145,6 +1176,28 @@ rabin_err_t rz_mod(rz_t* r, const rz_t* a, const rz_t* b);
  */
 uint64_t rz_divmod_u64(rz_t* q, const rz_t* a, uint64_t d);
 
+/**
+ * @brief Nonnegative remainder: \f$r = a \bmod b\f$ normalized to
+ * \f$[0, |b|)\f$.
+ *
+ * Computes the truncated remainder via rz_mod() (whose sign follows the
+ * dividend) and, when that remainder is negative, adjusts it by \f$+b\f$
+ * (for \f$b > 0\f$) or \f$-b\f$ (for \f$b < 0\f$) so the result is
+ * nonnegative. For \f$b > 0\f$ this matches the floor-style congruence
+ * representative in \f$[0, b)\f$.
+ *
+ * Complexity:
+ *   - Time: same as rz_mod(), plus at most one addition or subtraction
+ *   - Auxiliary memory: \f$O(n + m)\f$ limbs for the shifted copies
+ *   - Output memory: \f$O(m)\f$ limbs
+ *
+ * @param[out] r Nonnegative remainder in \f$[0, |b|)\f$.
+ * @param[in]  a Dividend.
+ * @param[in]  b Divisor (must be nonzero).
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
+ * RABIN_ERR_DIV_BY_ZERO, or RABIN_ERR_OUT_OF_MEMORY.
+ * @see rz_mod(), rz_divmod()
+ */
 rabin_err_t rz_mod_pos(rz_t* r, const rz_t* a, const rz_t* b);
 
 /**
@@ -1655,9 +1708,8 @@ rabin_err_t rz_log_2(rz_t* r, rz_t* a);
  * RABIN_ERR_INVALID_ARG, or RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * P. L. Montgomery, "Modular Multiplication and Exponentiation on
- * General-Purpose Machines," Software: Practice and Experience, vol. 16,
- * no. 5, 1985.
+ * P. L. Montgomery [17], "Modular multiplication without trial
+ * division," Mathematics of Computation 44 (1985), 519–521.
  */
 rabin_err_t rz_mont_ctx_init(rz_mont_ctx* ctx, const rz_t* n);
 
@@ -1829,6 +1881,168 @@ rabin_err_t rz_mont_mul_raw(rz_t* result, const rz_t* A_bar, const rz_t* B_bar,
                             rz_mont_ctx* ctx);
 
 /**
+ * @brief Initialize a Barrett reduction context for the modulus \f$m\f$.
+ *
+ * Let \f$k =\f$ m->size, measured in 64-bit limbs (\f$b = 2^{64}\f$). This
+ * stores a copy of \f$m\f$ and precomputes
+ *
+ *   \f$\mu = \lfloor b^{2k} / m \rfloor\f$
+ *
+ * with one division. Unlike rz_mont_ctx_init(), \f$m\f$ need NOT be odd —
+ * any \f$m \ge 2\f$ is accepted.
+ *
+ * Complexity:
+ *   - Time: \f$O(k^2)\f$ for the single division forming \f$\mu\f$
+ *   - Auxiliary memory: \f$O(k)\f$ limbs
+ *   - Output memory: \f$O(k)\f$ limbs per context field
+ *
+ * @param[out] ctx Context to initialize.
+ * @param[in]  m   Modulus (\f$m \ge 2\f$; any parity).
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
+ * RABIN_ERR_INVALID_ARG, or RABIN_ERR_OUT_OF_MEMORY.
+ *
+ * @par Algorithm Reference:
+ * P. D. Barrett [18], "Implementing the Rivest–Shamir–Adleman public
+ * key encryption algorithm on a standard digital signal processor,"
+ * Advances in Cryptology — CRYPTO '86, LNCS 263, Springer, 1987,
+ * 311–323.
+ *
+ * @see rz_barrett_redc(), rz_mont_ctx_init()
+ */
+rabin_err_t rz_barrett_ctx_init(rz_barrett_ctx_t* ctx, const rz_t* m);
+
+/**
+ * @brief Free all rz_t storage held by a Barrett context.
+ *
+ * After this call the context must not be used until re-initialized.
+ *
+ * Complexity:
+ *   - Time: \f$O(1)\f$
+ *   - Auxiliary memory: \f$O(1)\f$
+ *   - Output memory: \f$O(1)\f$
+ *
+ * @param[in,out] ctx Context to free.
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR.
+ */
+rabin_err_t rz_barrett_ctx_clear(rz_barrett_ctx_t* ctx);
+
+/**
+ * @brief Barrett modular reduction: \f$r = x \bmod m\f$.
+ *
+ * Let \f$k =\f$ ctx->m.size, measured in 64-bit limbs (\f$b = 2^{64}\f$).
+ *
+ * Following the handbook's algorithm verbatim:
+ *
+ *   \f$q_1 = \lfloor x / b^{k-1} \rfloor,\quad q_2 = q_1 \cdot \mu,\quad
+ *   q_3 = \lfloor q_2 / b^{k+1} \rfloor\f$
+ *   \f$r_1 = x \bmod b^{k+1},\quad r_2 = (q_3 \cdot m) \bmod b^{k+1},\quad
+ *   r = r_1 - r_2\f$
+ *
+ * then \f$r \gets r + b^{k+1}\f$ if \f$r < 0\f$, and finally \f$r \gets
+ * r - m\f$ while \f$r \ge m\f$.
+ *
+ * For \f$b = 2^{64}\f$ and \f$x < b^{2k}\f$ one has
+ * \f$0 \le x - q_3 m < 3m < b^{k+1}\f$, so \f$r_1 - r_2\f$ equals
+ * \f$x - q_3 m\f$ exactly, the conditional add never fires, and the final
+ * correction loop runs at most twice. The precondition \f$0 \le x <
+ * b^{2k}\f$ is enforced (it bounds the correction loop); \f$x\f$ outside
+ * this range is rejected rather than reduced slowly.
+ *
+ * \f$r\f$ may alias \f$x\f$ but must not alias any field of \f*ctx\f$.
+ * The context is read-only, so it may be shared across threads.
+ *
+ * Complexity:
+ *   - Time: \f$O(k^2)\f$ for the two multiplications, \f$O(k)\f$ for the
+ * rest — no division
+ *   - Auxiliary memory: \f$O(k)\f$ limbs (caller-local scratch)
+ *   - Output memory: \f$O(k)\f$ limbs
+ *
+ * @param[out]    r   Result \f$x \bmod m\f$, in \f$[0, m)\f$; may alias
+ * \f$x\f$.
+ * @param[in]     x   Value to reduce (\f$0 \le x < b^{2k}\f$).
+ * @param[in]     ctx Initialized Barrett context.
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
+ * RABIN_ERR_INVALID_ARG (negative \f$x\f$ or \f$x \ge b^{2k}\f$), or
+ * RABIN_ERR_OUT_OF_MEMORY.
+ *
+ * @par Algorithm Reference:
+ * Handbook of Applied Cryptography [2], Algorithm 14.42 (Barrett
+ * reduction).
+ *
+ * @see rz_barrett_ctx_init(), rz_mod()
+ */
+rabin_err_t rz_barrett_redc(rz_t* r, const rz_t* x,
+                            const rz_barrett_ctx_t* ctx);
+
+/**
+ * @brief Reduction modulo a special modulus \f$m = b^t - c\f$ or
+ * \f$m = b^t + c\f$.
+ *
+ * Let \f$b = 2^{64}\f$, \f$t \ge 1\f$ the limb count of \f$b^t\f$, and
+ * \f$0 \le c < b^t\f$ an \f$l\f$-limb offset (\f$l \le t\f$). With
+ * \f$\mathrm{sign} < 0\f$ the modulus is \f$m = b^t - c\f$; with
+ * \f$\mathrm{sign} > 0\f$ it is \f$m = b^t + c\f$ (Note 14.52).
+ *
+ * The reduction folds the high part back in: with
+ * \f$q_0 = \lfloor x / b^t \rfloor\f$ and \f$r_0 = x \bmod b^t\f$, each
+ * step forms \f$q_{i+1} = \lfloor q_i c / b^t \rfloor\f$ and
+ * \f$r_{i+1} = (q_i c) \bmod b^t\f$ and accumulates
+ * \f$r \gets r + r_{i+1}\f$ for \f$m = b^t - c\f$ (all terms positive,
+ * since \f$b^t \equiv c\f$) or \f$r \gets r + (-1)^i r_{i+1}\f$ for
+ * \f$m = b^t + c\f$ (alternating, since \f$b^t \equiv -c\f$).
+ *
+ * The precondition \f$2c \le b^t\f$ is enforced: it gives the geometric
+ * decay \f$q_{i+1} \le q_i / 2\f$, so the fold loop runs
+ * \f$O(\log q_0)\f$ times. Without it (c close to \f$b^t\f$, i.e. m tiny
+ * relative to \f$b^t\f$) the quotients would shrink by only a
+ * constant-ish additive amount per step and the loop would run
+ * \f$O(q_0)\f$ times.
+ *
+ * The final normalization to \f$[0, m)\f$ is done with a single rz_mod()
+ * instead of the handbook's repeated-subtraction loop — mathematically
+ * identical, but bounded independently of how small \f$m\f$ is relative
+ * to the accumulated \f$r\f$. For \f$m = b^t + c\f$ the accumulator may
+ * be negative; the sign is normalized into \f$[0, m)\f$ as well.
+ *
+ * This generalizes the Goldilocks fold \f$2^{64} \equiv 2^{32} - 1\f$
+ * used by u64_goldilock_red() (\f$t = 1\f$, \f$c = 2^{32} - 1\f$) to
+ * arbitrary limb counts and signs.
+ *
+ * \f$r\f$ may alias \f*x\f$ or \f*c\f$ (all inputs are read before the
+ * result is written).
+ *
+ * Complexity:
+ *   - Time: \f$O(n \cdot l)\f$ for the fold multiplications plus one
+ * rz_mod() for normalization (\f$n =\f$ x->size); the fold loop runs
+ * \f$O(\log q_0)\f$ times by the \f$2c \le b^t\f$ decay
+ *   - Auxiliary memory: \f$O(n)\f$ limbs
+ *   - Output memory: \f$O(t)\f$ limbs
+ *
+ * @param[out] r      Result \f$x \bmod m\f$, in \f$[0, m)\f$; may alias
+ * x or c.
+ * @param[in]  x      Value to reduce (\f$x \ge 0\f$, any size).
+ * @param[in]  c      Offset (\f$0 \le c < b^t\f$).
+ * @param[in]  t      Limb count of \f$b^t\f$ (\f$t \ge 1\f$).
+ * @param[in]  sign   \f$-1\f$ for \f$m = b^t - c\f$, \f$+1\f$ for
+ * \f$m = b^t + c\f$.
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
+ * RABIN_ERR_INVALID_ARG (negative \f$x\f$ or \f$c\f$, \f$t = 0\f$,
+ * \f$c \ge b^t\f$, \f$2c > b^t\f$, \f$m < 2\f$, or
+ * \f$\mathrm{sign} = 0\f$), or RABIN_ERR_OUT_OF_MEMORY.
+ *
+ * @pre \f$x \ge 0\f$, \f$c \ge 0\f$, \f$c < b^t\f$, \f$2c \le b^t\f$,
+ * \f$t \ge 1\f$, \f$b^t \mp c \ge 2\f$.
+ *
+ * @par Algorithm Reference:
+ * Handbook of Applied Cryptography [2], Algorithm 14.47 and Note
+ * 14.52.
+ *
+ * @see rz_mod(), rz_barrett_redc()
+ */
+rabin_err_t rz_mod_pow2c(rz_t* r, const rz_t* x, const rz_t* c, u64 t,
+                         int sign);
+
+/**
  * @brief Test whether a is a perfect square; if so, store the root in q.
  *
  * Applies cheap residue filters (mod 64, 63, 65, 11) before verifying
@@ -1844,7 +2058,7 @@ rabin_err_t rz_mont_mul_raw(rz_t* result, const rz_t* A_bar, const rz_t* B_bar,
  * @pre a > 0.
  *
  * @par Algorithm Reference:
- * H. Cohen, "A Course in Computational Algebraic Number Theory,"
+ * H. Cohen [1], "A Course in Computational Algebraic Number Theory,"
  * Springer-Verlag, Berlin, 1993, p. 40, Algorithm 1.7.3.
  * @see rz_isqrt()
  */
@@ -1870,7 +2084,7 @@ bool rz_is_square(rz_t* q, const rz_t* a);
  * NULL.
  *
  * @par Algorithm Reference:
- * H. Cohen, "A Course in Computational Algebraic Number Theory,"
+ * H. Cohen [1], "A Course in Computational Algebraic Number Theory,"
  * Springer-Verlag, Berlin, 1993, p. 40, Algorithm 1.7.4.
  * @see rz_bpsw()
  */

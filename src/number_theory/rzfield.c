@@ -38,6 +38,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../include/rzprime.h"
+
 /*===========================================================================
  *  context management
  *=========================================================================*/
@@ -892,9 +894,11 @@ rabin_err_t poly_ring_pow(rpol_t* r, const rpol_t* a, const rz_t* e,
   rz_init(&exp);
   rabin_err_t err = RABIN_SUCCESS;
 
-  // result = 1
+  // result = 1 (internal representation: field_set_u64, not a plain
+  // rz_set_u64 — for the Montgomery path the plain integer 1 differs
+  // from the internal representation of 1 unless R == 1 mod m)
   TRY(rpol_alloc(&result, 0));
-  TRY(rz_set_u64(&result.coeff[0], 1));
+  TRY(field_set_u64(&result.coeff[0], 1, ctx->fctx));
   result.deg = 0;
 
   TRY(poly_assign(&base, a));
@@ -938,4 +942,714 @@ bool poly_ring_equal(const rpol_t* a, const rpol_t* b)
     }
   }
   return true;
+}
+
+/*===========================================================================
+ *  polynomial factorization over prime fields
+ *  (Handbook of Applied Cryptography, Algorithms 3.110 and 3.111)
+ *=========================================================================*/
+
+/* Dynamic list of (polynomial, multiplicity) pairs; used by the
+ * square-free collector and by Berlekamp's factor set. */
+
+typedef struct {
+  rpol_t* polys; /* count owned entries, each zero-initialized */
+  u64* mults;    /* count parallel multiplicities              */
+  u64 count;
+  u64 cap;
+} poly_list_t;
+
+static void poly_list_init(poly_list_t* L)
+{
+  L->polys = NULL;
+  L->mults = NULL;
+  L->count = 0;
+  L->cap = 0;
+}
+
+static void poly_list_clear(poly_list_t* L)
+{
+  if (L->polys != NULL) {
+    for (u64 i = 0; i < L->count; i++) {
+      rpol_clear(&L->polys[i]);
+    }
+    free(L->polys);
+  }
+  free(L->mults);
+  L->polys = NULL;
+  L->mults = NULL;
+  L->count = 0;
+  L->cap = 0;
+}
+
+static rabin_err_t poly_list_push(poly_list_t* L, const rpol_t* p, u64 m)
+{
+  if (L == NULL || p == NULL) return RABIN_ERR_NULL_PTR;
+
+  if (L->count == L->cap) {
+    u64 new_cap = (L->cap == 0) ? 4 : L->cap * 2;
+    if (new_cap < L->cap) return RABIN_ERR_OVERFLOW;
+    if (new_cap > SIZE_MAX / sizeof(rpol_t)) return RABIN_ERR_OVERFLOW;
+    if (new_cap > SIZE_MAX / sizeof(u64)) return RABIN_ERR_OVERFLOW;
+    rpol_t* np = realloc(L->polys, new_cap * sizeof(rpol_t));
+    if (np == NULL) return RABIN_ERR_OUT_OF_MEMORY;
+    L->polys = np;
+    u64* nm = realloc(L->mults, new_cap * sizeof(u64));
+    if (nm == NULL) return RABIN_ERR_OUT_OF_MEMORY;
+    L->mults = nm;
+    for (u64 i = L->cap; i < new_cap; i++) {
+      L->polys[i].coeff = NULL;
+      L->polys[i].size = 0;
+      L->polys[i].deg = 0;
+    }
+    L->cap = new_cap;
+  }
+
+  rabin_err_t err = poly_assign(&L->polys[L->count], p);
+  if (err == RABIN_SUCCESS) {
+    L->mults[L->count] = m;
+    L->count++;
+  }
+  return err;
+}
+
+/* True when p is the constant polynomial 1. Precondition: p is zero or
+ * monic (poly_monic() output), so deg == 0 characterizes the value 1. */
+static bool poly_is_one(const rpol_t* p)
+{
+  return p->deg == 0 && !poly_is_zero(p);
+}
+
+/* Scale p by the inverse of its leading coefficient, making it monic.
+ * The zero polynomial is left unchanged; trailing zero coefficients are
+ * trimmed first so the leading coefficient is nonzero. */
+static rabin_err_t poly_monic(rpol_t* p, field_ctx_t* fc)
+{
+  if (p == NULL || fc == NULL) return RABIN_ERR_NULL_PTR;
+  if (poly_is_zero(p)) return RABIN_SUCCESS;
+
+  rz_t inv, t;
+  rz_init(&inv);
+  rz_init(&t);
+  rabin_err_t err = rpol_trim(p);
+  if (err == RABIN_SUCCESS) {
+    err = field_inv(&inv, &p->coeff[p->deg], fc);
+  }
+  for (u64 j = 0; j <= p->deg && err == RABIN_SUCCESS; j++) {
+    err = field_mul(&t, &inv, &p->coeff[j], fc);
+    if (err == RABIN_SUCCESS) err = rz_copy(&p->coeff[j], &t);
+  }
+  rz_clear(&inv);
+  rz_clear(&t);
+  return err;
+}
+
+/* Check that fc's modulus is a prime < 2^64 and return it as a u64. */
+static rabin_err_t field_prime_u64(u64* q_u64, field_ctx_t* fc)
+{
+  if (q_u64 == NULL || fc == NULL) return RABIN_ERR_NULL_PTR;
+  if (fc->q->is_neg || rz_bit_length(fc->q) > 64) {
+    return RABIN_ERR_INVALID_ARG;
+  }
+  if (!rz_bpsw(fc->q)) {
+    return RABIN_ERR_INVALID_ARG;
+  }
+  *q_u64 = (fc->q->size == 0) ? 0 : fc->q->limbs[0];
+  return RABIN_SUCCESS;
+}
+
+/* Copy p into *dst with every coefficient reduced mod q (field_in),
+ * then verify that dst is monic of degree >= 1. */
+static rabin_err_t field_poly_load(rpol_t* dst, const rpol_t* p,
+                                   field_ctx_t* fc)
+{
+  if (dst == NULL || p == NULL || fc == NULL) return RABIN_ERR_NULL_PTR;
+  if (p->deg == 0 || p->size <= p->deg) return RABIN_ERR_INVALID_ARG;
+
+  rabin_err_t err = rpol_alloc(dst, p->deg);
+  if (err != RABIN_SUCCESS) return err;
+
+  rz_t one;
+  rz_init(&one);
+  for (u64 j = 0; j <= p->deg; j++) {
+    err = field_in(&dst->coeff[j], &p->coeff[j], fc);
+    if (err != RABIN_SUCCESS) break;
+  }
+  if (err == RABIN_SUCCESS) err = field_set_u64(&one, 1, fc);
+  if (err == RABIN_SUCCESS) {
+    if (!field_equal(&dst->coeff[p->deg], &one)) {
+      err = RABIN_ERR_INVALID_ARG;
+    }
+  }
+  if (err == RABIN_SUCCESS) dst->deg = p->deg;
+  rz_clear(&one);
+  return err;
+}
+
+/* r = p' (derivative) over F_q: the coefficient of x^{j-1} in r is
+ * (j mod q) * p.coeff[j]. q_u64 is the prime modulus as a u64.
+ * Trailing zero coefficients are trimmed. */
+static rabin_err_t poly_fderive(rpol_t* r, const rpol_t* p, field_ctx_t* fc,
+                                u64 q_u64)
+{
+  if (r == NULL || p == NULL || fc == NULL) return RABIN_ERR_NULL_PTR;
+
+  if (p->deg == 0) {
+    rabin_err_t err = rpol_alloc(r, 0);
+    if (err == RABIN_SUCCESS) err = rz_set_u64(&r->coeff[0], 0);
+    if (err == RABIN_SUCCESS) r->deg = 0;
+    return err;
+  }
+
+  rabin_err_t err = rpol_alloc(r, p->deg - 1);
+  if (err != RABIN_SUCCESS) return err;
+
+  rz_t jp, ji, t;
+  rz_init(&jp);
+  rz_init(&ji);
+  rz_init(&t);
+  for (u64 j = 1; j <= p->deg; j++) {
+    u64 jm = j % q_u64;
+    if (jm == 0) {
+      err = rz_set_u64(&r->coeff[j - 1], 0);
+    } else {
+      err = rz_set_u64(&jp, jm);
+      if (err == RABIN_SUCCESS) err = field_in(&ji, &jp, fc);
+      if (err == RABIN_SUCCESS) err = field_mul(&t, &ji, &p->coeff[j], fc);
+      if (err == RABIN_SUCCESS) err = rz_copy(&r->coeff[j - 1], &t);
+    }
+    if (err != RABIN_SUCCESS) break;
+  }
+  if (err == RABIN_SUCCESS) {
+    r->deg = p->deg - 1;
+    err = rpol_trim(r);
+  }
+  rz_clear(&jp);
+  rz_clear(&ji);
+  rz_clear(&t);
+  return err;
+}
+
+/* r = p^{1/q} over F_q. Requires p to lie in F_q[x^q] (every nonzero
+ * coefficient at an exponent divisible by q); by Fermat's little
+ * theorem the q-th root keeps the coefficients and divides the
+ * exponents by q. Returns RABIN_ERR_INVALID_ARG otherwise. */
+static rabin_err_t poly_qth_root(rpol_t* r, const rpol_t* p, u64 q_u64)
+{
+  if (r == NULL || p == NULL) return RABIN_ERR_NULL_PTR;
+
+  i64 top = -1;
+  for (i64 j = (i64)p->deg; j >= 0; j--) {
+    if (!rz_is_zero(&p->coeff[j])) {
+      if ((u64)j % q_u64 != 0) return RABIN_ERR_INVALID_ARG;
+      if (top < 0) top = j;
+    }
+  }
+
+  if (top < 0) { /* p is the zero polynomial */
+    rabin_err_t err = rpol_alloc(r, 0);
+    if (err == RABIN_SUCCESS) err = rz_set_u64(&r->coeff[0], 0);
+    if (err == RABIN_SUCCESS) r->deg = 0;
+    return err;
+  }
+
+  u64 root_deg = (u64)top / q_u64;
+  rabin_err_t err = rpol_alloc(r, root_deg);
+  if (err != RABIN_SUCCESS) return err;
+
+  for (u64 j = 0; j <= root_deg; j++) {
+    u64 src = j * q_u64;
+    if (src <= p->deg && !rz_is_zero(&p->coeff[src])) {
+      err = rz_copy(&r->coeff[j], &p->coeff[src]);
+    } else {
+      err = rz_set_u64(&r->coeff[j], 0);
+    }
+    if (err != RABIN_SUCCESS) return err;
+  }
+  r->deg = root_deg;
+  return RABIN_SUCCESS;
+}
+
+/* Recursive core of Algorithm 3.110 (Yun's square-free factorization).
+ * Appends to *out the pairs (c, m) with f = prod c^m; trivial components
+ * (c = 1) are omitted. f must be monic of degree >= 1. */
+static rabin_err_t sf_collect(poly_list_t* out, const rpol_t* f,
+                              field_ctx_t* fc, u64 q_u64)
+{
+  if (out == NULL || f == NULL || fc == NULL) return RABIN_ERR_NULL_PTR;
+  if (f->deg == 0) return RABIN_ERR_INVALID_ARG;
+
+  rpol_t df = {0}, g = {0}, h = {0}, a = {0}, l = {0}, root = {0}, t = {0};
+  rpol_init(&df);
+  rpol_init(&g);
+  rpol_init(&h);
+  rpol_init(&a);
+  rpol_init(&l);
+  rpol_init(&root);
+  rpol_init(&t);
+  poly_list_t sub;
+  poly_list_init(&sub);
+  rabin_err_t err = poly_fderive(&df, f, fc, q_u64);
+
+  if (err == RABIN_SUCCESS && poly_is_zero(&df)) {
+    /* f lies in F_q[x^q], so f = root^q (handbook step 2): recurse on
+     * the root and scale every multiplicity by q. */
+    err = poly_qth_root(&root, f, q_u64);
+    if (err == RABIN_SUCCESS) err = sf_collect(&sub, &root, fc, q_u64);
+    if (err == RABIN_SUCCESS) {
+      for (u64 k = 0; k < sub.count; k++) {
+        if (sub.mults[k] > UINT64_MAX / q_u64) {
+          err = RABIN_ERR_OVERFLOW;
+          break;
+        }
+        err = poly_list_push(out, &sub.polys[k], sub.mults[k] * q_u64);
+        if (err != RABIN_SUCCESS) break;
+      }
+    }
+  } else if (err == RABIN_SUCCESS) {
+    u64 i = 1;
+    err = rpol_xgcd(&g, NULL, NULL, f, &df, fc);
+    if (err == RABIN_SUCCESS) err = poly_monic(&g, fc);
+    if (err == RABIN_SUCCESS) err = rpol_divmod(&h, NULL, f, &g, fc);
+    if (err == RABIN_SUCCESS) err = poly_monic(&h, fc);
+
+    while (err == RABIN_SUCCESS && !poly_is_one(&h)) {
+      err = rpol_xgcd(&a, NULL, NULL, &h, &g, fc);
+      if (err == RABIN_SUCCESS) err = poly_monic(&a, fc);
+      if (err == RABIN_SUCCESS) err = rpol_divmod(&l, NULL, &h, &a, fc);
+      if (err == RABIN_SUCCESS) err = poly_monic(&l, fc);
+      if (err == RABIN_SUCCESS && !poly_is_one(&l)) {
+        err = poly_list_push(out, &l, i);
+      }
+      i++;
+      if (err == RABIN_SUCCESS) err = poly_assign(&h, &a);
+      if (err == RABIN_SUCCESS) err = rpol_divmod(&t, NULL, &g, &a, fc);
+      if (err == RABIN_SUCCESS) err = poly_assign(&g, &t);
+      if (err == RABIN_SUCCESS) err = poly_monic(&g, fc);
+    }
+
+    if (err == RABIN_SUCCESS && !poly_is_one(&g)) {
+      /* The remaining g carries only multiplicities divisible by q
+       * (handbook step 2.3): g = root^q, recurse with scaling. */
+      err = poly_qth_root(&root, &g, q_u64);
+      if (err == RABIN_SUCCESS) err = sf_collect(&sub, &root, fc, q_u64);
+      if (err == RABIN_SUCCESS) {
+        for (u64 k = 0; k < sub.count; k++) {
+          if (sub.mults[k] > UINT64_MAX / q_u64) {
+            err = RABIN_ERR_OVERFLOW;
+            break;
+          }
+          err = poly_list_push(out, &sub.polys[k], sub.mults[k] * q_u64);
+          if (err != RABIN_SUCCESS) break;
+        }
+      }
+    }
+  }
+
+  poly_list_clear(&sub);
+  rpol_clear(&t);
+  rpol_clear(&root);
+  rpol_clear(&l);
+  rpol_clear(&a);
+  rpol_clear(&h);
+  rpol_clear(&g);
+  rpol_clear(&df);
+  return err;
+}
+
+/* In-place reduced row echelon form over F_q. The first *rank rows of A
+ * are in RREF; pivot_col[r] holds the pivot column of row r for
+ * r < *rank. Entries are field elements in the internal representation. */
+static rabin_err_t field_rref(rmat_t* A, u64* rank, u64* pivot_col,
+                              field_ctx_t* fc)
+{
+  if (A == NULL || rank == NULL || pivot_col == NULL || fc == NULL)
+    return RABIN_ERR_NULL_PTR;
+
+  rz_t inv, t1, t2, tfac;
+  rz_init(&inv);
+  rz_init(&t1);
+  rz_init(&t2);
+  rz_init(&tfac);
+  rabin_err_t err = RABIN_SUCCESS;
+  u64 rk = 0;
+
+  for (u64 col = 0; col < A->cols && rk < A->rows; col++) {
+    u64 pr = A->rows; /* sentinel: no pivot found in this column */
+    for (u64 r = rk; r < A->rows; r++) {
+      if (!rz_is_zero(RMAT_GET(A, r, col))) {
+        pr = r;
+        break;
+      }
+    }
+    if (pr == A->rows) continue; /* free column */
+
+    if (pr != rk) {
+      for (u64 c = 0; c < A->cols; c++) {
+        rz_t tx = *RMAT_GET(A, rk, c);
+        *RMAT_GET(A, rk, c) = *RMAT_GET(A, pr, c);
+        *RMAT_GET(A, pr, c) = tx;
+      }
+    }
+
+    err = field_inv(&inv, RMAT_GET(A, rk, col), fc);
+    if (err != RABIN_SUCCESS) break;
+    for (u64 c = 0; c < A->cols; c++) {
+      err = field_mul(&t1, &inv, RMAT_GET(A, rk, c), fc);
+      if (err == RABIN_SUCCESS) {
+        err = rz_copy(RMAT_GET(A, rk, c), &t1);
+      }
+      if (err != RABIN_SUCCESS) break;
+    }
+    if (err != RABIN_SUCCESS) break;
+
+    for (u64 r = 0; r < A->rows; r++) {
+      if (r == rk) continue;
+      rz_t* fcell = RMAT_GET(A, r, col);
+      if (rz_is_zero(fcell)) continue;
+      // Copy the multiplier out: A[r][col] is zeroed when c reaches
+      // col, and must not be re-read for the remaining columns.
+      err = rz_copy(&tfac, fcell);
+      if (err != RABIN_SUCCESS) break;
+      for (u64 c = 0; c < A->cols; c++) {
+        err = field_mul(&t1, &tfac, RMAT_GET(A, rk, c), fc);
+        if (err == RABIN_SUCCESS) {
+          err = field_sub(&t2, RMAT_GET(A, r, c), &t1, fc);
+        }
+        if (err == RABIN_SUCCESS) {
+          err = rz_copy(RMAT_GET(A, r, c), &t2);
+        }
+        if (err != RABIN_SUCCESS) break;
+      }
+      if (err != RABIN_SUCCESS) break;
+    }
+    if (err != RABIN_SUCCESS) break;
+
+    pivot_col[rk] = col;
+    rk++;
+  }
+
+  rz_clear(&inv);
+  rz_clear(&t1);
+  rz_clear(&t2);
+  rz_clear(&tfac);
+  *rank = rk;
+  return err;
+}
+
+/* Basis of the null space of A over F_q: A (internal field elements) is
+ * reduced in place to RREF; N receives a basis of {v : A v = 0} as rows
+ * (t x cols with t = cols - rank, internal representation). */
+static rabin_err_t field_nullspace(rmat_t* A, rmat_t* N, field_ctx_t* fc)
+{
+  if (A == NULL || N == NULL || fc == NULL) return RABIN_ERR_NULL_PTR;
+  if (A->cols != 0 && A->cols > SIZE_MAX / sizeof(u64)) {
+    return RABIN_ERR_OVERFLOW;
+  }
+
+  u64* pivot_col = malloc((A->cols ? A->cols : 1) * sizeof(u64));
+  if (pivot_col == NULL) return RABIN_ERR_OUT_OF_MEMORY;
+
+  u64 rank = 0;
+  rabin_err_t err = field_rref(A, &rank, pivot_col, fc);
+
+  u64 t = (err == RABIN_SUCCESS) ? (A->cols - rank) : 0;
+  if (err == RABIN_SUCCESS) err = rmat_init(N, t, A->cols);
+
+  if (err == RABIN_SUCCESS) {
+    rz_t neg;
+    rz_init(&neg);
+    u64 k = 0;
+    for (u64 col = 0; col < A->cols; col++) {
+      bool is_pivot = false;
+      for (u64 r = 0; r < rank; r++) {
+        if (pivot_col[r] == col) {
+          is_pivot = true;
+          break;
+        }
+      }
+      if (is_pivot) continue;
+
+      /* Basis vector for the free column: 1 at col, -A[r][col] at the
+       * pivot column of row r, zero at the other free columns. */
+      err = field_set_u64(RMAT_GET(N, k, col), 1, fc);
+      if (err == RABIN_SUCCESS) {
+        for (u64 r = 0; r < rank; r++) {
+          err = field_neg(&neg, RMAT_GET(A, r, col), fc);
+          if (err == RABIN_SUCCESS) {
+            err = rz_copy(RMAT_GET(N, k, pivot_col[r]), &neg);
+          }
+          if (err != RABIN_SUCCESS) break;
+        }
+      }
+      if (err != RABIN_SUCCESS) break;
+      k++;
+    }
+    rz_clear(&neg);
+  }
+
+  free(pivot_col);
+  return err;
+}
+
+rabin_err_t rpol_squarefree(rmat_t* factors, rvec_t* exponents, const rpol_t* f,
+                            field_ctx_t* fc)
+{
+  if (factors == NULL || exponents == NULL || f == NULL || fc == NULL)
+    return RABIN_ERR_NULL_PTR;
+
+  rabin_err_t err = rmat_init(factors, 0, 0);
+  if (err == RABIN_SUCCESS) err = rvec_init_dynamic(exponents);
+
+  u64 q_u64 = 0;
+  if (err == RABIN_SUCCESS) err = field_prime_u64(&q_u64, fc);
+
+  rpol_t fin = {0};
+  rpol_init(&fin);
+  poly_list_t list;
+  poly_list_init(&list);
+
+  if (err == RABIN_SUCCESS) err = field_poly_load(&fin, f, fc);
+  if (err == RABIN_SUCCESS) err = sf_collect(&list, &fin, fc, q_u64);
+
+  if (err == RABIN_SUCCESS) {
+    if (list.count == 0) {
+      err = RABIN_ERR_INVALID_ARG; /* cannot happen for valid input */
+    } else {
+      u64 width = 1;
+      for (u64 k = 0; k < list.count; k++) {
+        width = RZ_MAX(width, list.polys[k].deg + 1);
+      }
+      err = rmat_init(factors, list.count, width);
+      if (err == RABIN_SUCCESS) {
+        rz_t e;
+        rz_init(&e);
+        for (u64 k = 0; k < list.count; k++) {
+          for (u64 j = 0; j <= list.polys[k].deg; j++) {
+            err =
+                field_out(RMAT_GET(factors, k, j), &list.polys[k].coeff[j], fc);
+            if (err != RABIN_SUCCESS) break;
+          }
+          if (err == RABIN_SUCCESS) err = rz_set_u64(&e, list.mults[k]);
+          if (err == RABIN_SUCCESS) err = rvec_append(exponents, &e);
+          if (err != RABIN_SUCCESS) break;
+        }
+        rz_clear(&e);
+      }
+    }
+  }
+
+  if (err != RABIN_SUCCESS) {
+    rmat_clear(factors);
+    rvec_clear(exponents);
+  }
+
+  poly_list_clear(&list);
+  rpol_clear(&fin);
+  return err;
+}
+
+rabin_err_t rpol_berlekamp(rmat_t* factors, const rpol_t* f, field_ctx_t* fc)
+{
+  if (factors == NULL || f == NULL || fc == NULL) return RABIN_ERR_NULL_PTR;
+
+  rabin_err_t err = rmat_init(factors, 0, 0);
+
+  u64 q_u64 = 0;
+  if (err == RABIN_SUCCESS) err = field_prime_u64(&q_u64, fc);
+
+  rpol_t fin = {0}, df = {0}, g = {0};
+  rpol_init(&fin);
+  rpol_init(&df);
+  rpol_init(&g);
+
+  rpol_t x = {0}, xq = {0}, pow = {0}, nxt = {0}, v = {0}, w = {0}, gc = {0};
+  rpol_init(&x);
+  rpol_init(&xq);
+  rpol_init(&pow);
+  rpol_init(&nxt);
+  rpol_init(&v);
+  rpol_init(&w);
+  rpol_init(&gc);
+
+  rz_t qrz = {0}, one = {0}, aint = {0}, t1 = {0};
+  rz_init(&qrz);
+  rz_init(&one);
+  rz_init(&aint);
+  rz_init(&t1);
+
+  poly_ring_t ring = {0};
+  bool ring_open = false;
+  rmat_t A = {0}, N = {0};
+  poly_list_t list, next;
+  poly_list_init(&list);
+  poly_list_init(&next);
+
+  if (err == RABIN_SUCCESS) err = field_poly_load(&fin, f, fc);
+
+  /* Square-free check: gcd(f, f') must be constant. */
+  if (err == RABIN_SUCCESS) err = poly_fderive(&df, &fin, fc, q_u64);
+  if (err == RABIN_SUCCESS) err = rpol_xgcd(&g, NULL, NULL, &fin, &df, fc);
+  if (err == RABIN_SUCCESS) err = poly_monic(&g, fc);
+  if (err == RABIN_SUCCESS && g.deg >= 1) err = RABIN_ERR_INVALID_ARG;
+
+  u64 n = fin.deg;
+
+  /* Build the Frobenius matrix A = M - I_n whose column i holds
+   * x^{iq} mod fin (the fixed space of v -> v^q is null(A)). */
+  if (err == RABIN_SUCCESS) {
+    err = poly_ring_init(&ring, &fin, fc);
+    ring_open = true;
+  }
+  if (err == RABIN_SUCCESS) err = rmat_init(&A, n, n);
+  if (err == RABIN_SUCCESS) err = field_set_u64(&one, 1, fc);
+  if (err == RABIN_SUCCESS) err = rz_set_u64(&qrz, q_u64);
+  if (err == RABIN_SUCCESS) {
+    err = rpol_alloc(&x, 1);
+    if (err == RABIN_SUCCESS) err = rz_set_u64(&x.coeff[0], 0);
+    if (err == RABIN_SUCCESS) err = field_set_u64(&x.coeff[1], 1, fc);
+    if (err == RABIN_SUCCESS) x.deg = 1;
+  }
+  if (err == RABIN_SUCCESS) err = poly_ring_pow(&xq, &x, &qrz, &ring);
+  if (err == RABIN_SUCCESS) {
+    err = rpol_alloc(&pow, 0);
+    if (err == RABIN_SUCCESS) err = field_set_u64(&pow.coeff[0], 1, fc);
+    if (err == RABIN_SUCCESS) pow.deg = 0;
+  }
+  if (err == RABIN_SUCCESS) {
+    for (u64 i = 0; i < n; i++) {
+      for (u64 j = 0; j <= pow.deg && j < n; j++) {
+        if (!rz_is_zero(&pow.coeff[j])) {
+          err = rz_copy(RMAT_GET(&A, j, i), &pow.coeff[j]);
+        }
+        if (err != RABIN_SUCCESS) break;
+      }
+      if (err != RABIN_SUCCESS) break;
+      /* Diagonal entry: A[i][i] -= 1 */
+      err = field_sub(&t1, RMAT_GET(&A, i, i), &one, fc);
+      if (err == RABIN_SUCCESS) {
+        err = rz_copy(RMAT_GET(&A, i, i), &t1);
+      }
+      if (err != RABIN_SUCCESS) break;
+      if (i + 1 < n) {
+        err = poly_ring_mul(&nxt, &pow, &xq, &ring);
+        if (err == RABIN_SUCCESS) err = poly_assign(&pow, &nxt);
+      }
+    }
+  }
+
+  if (err == RABIN_SUCCESS) err = field_nullspace(&A, &N, fc);
+
+  /* Factor set F = {f}; split every h of degree > 1 by the gcds
+   * gcd(h, v_i - alpha), alpha running over F_q (handbook step 5). */
+  if (err == RABIN_SUCCESS) err = poly_list_push(&list, &fin, 0);
+
+  if (err == RABIN_SUCCESS) {
+    u64 t = N.rows;
+    for (u64 i = 0; i < t; i++) {
+      /* v = polynomial with the coefficients of row i of N */
+      err = rpol_alloc(&v, n - 1);
+      if (err == RABIN_SUCCESS) {
+        for (u64 j = 0; j < n; j++) {
+          err = rz_copy(&v.coeff[j], RMAT_GET(&N, i, j));
+        }
+        if (err == RABIN_SUCCESS) v.deg = n - 1;
+        if (err == RABIN_SUCCESS) err = rpol_trim(&v);
+      }
+      if (err != RABIN_SUCCESS) break;
+
+      for (u64 hk = 0; hk < list.count; hk++) {
+        rpol_t* h = &list.polys[hk];
+        if (h->deg <= 1) {
+          err = poly_list_push(&next, h, 0); /* already irreducible */
+          if (err != RABIN_SUCCESS) break;
+          continue;
+        }
+        u64 before = next.count;
+        for (u64 alpha = 0; alpha < q_u64; alpha++) {
+          err = field_set_u64(&aint, alpha, fc);
+          if (err == RABIN_SUCCESS) err = rpol_alloc(&w, n - 1);
+          if (err == RABIN_SUCCESS) {
+            err = field_sub(&t1, &v.coeff[0], &aint, fc);
+            if (err == RABIN_SUCCESS) err = rz_copy(&w.coeff[0], &t1);
+            if (err == RABIN_SUCCESS) {
+              for (u64 j = 1; j < n; j++) {
+                err = rz_copy(&w.coeff[j], &v.coeff[j]);
+              }
+            }
+            if (err == RABIN_SUCCESS) w.deg = n - 1;
+            if (err == RABIN_SUCCESS) err = rpol_trim(&w);
+          }
+          if (err != RABIN_SUCCESS) break;
+          if (poly_is_zero(&w) || w.deg == 0) continue; /* constant: no split */
+
+          err = rpol_xgcd(&gc, NULL, NULL, h, &w, fc);
+          if (err == RABIN_SUCCESS) err = poly_monic(&gc, fc);
+          if (err == RABIN_SUCCESS && gc.deg >= 1) {
+            err = poly_list_push(&next, &gc, 0);
+          }
+          if (err != RABIN_SUCCESS) break;
+        }
+        if (err != RABIN_SUCCESS) break;
+        if (next.count == before) {
+          /* Only possible when every basis vector is constant (f
+           * irreducible with a one-dimensional null space): keep h. */
+          err = poly_list_push(&next, h, 0);
+          if (err != RABIN_SUCCESS) break;
+        }
+      }
+      if (err != RABIN_SUCCESS) break;
+
+      poly_list_clear(&list);
+      list = next;
+      poly_list_init(&next);
+    }
+  }
+
+  if (err == RABIN_SUCCESS) {
+    if (list.count == 0) {
+      err = RABIN_ERR_INVALID_ARG; /* cannot happen for valid input */
+    } else {
+      u64 width = 1;
+      for (u64 k = 0; k < list.count; k++) {
+        width = RZ_MAX(width, list.polys[k].deg + 1);
+      }
+      err = rmat_init(factors, list.count, width);
+      if (err == RABIN_SUCCESS) {
+        for (u64 k = 0; k < list.count; k++) {
+          for (u64 j = 0; j <= list.polys[k].deg; j++) {
+            err =
+                field_out(RMAT_GET(factors, k, j), &list.polys[k].coeff[j], fc);
+            if (err != RABIN_SUCCESS) break;
+          }
+          if (err != RABIN_SUCCESS) break;
+        }
+      }
+    }
+  }
+
+  if (err != RABIN_SUCCESS) {
+    rmat_clear(factors);
+  }
+
+  poly_list_clear(&list);
+  poly_list_clear(&next);
+  rmat_clear(&N);
+  rmat_clear(&A);
+  if (ring_open) poly_ring_clear(&ring);
+  rpol_clear(&gc);
+  rpol_clear(&w);
+  rpol_clear(&v);
+  rpol_clear(&nxt);
+  rpol_clear(&pow);
+  rpol_clear(&xq);
+  rpol_clear(&x);
+  rz_clear(&t1);
+  rz_clear(&aint);
+  rz_clear(&one);
+  rz_clear(&qrz);
+  rpol_clear(&g);
+  rpol_clear(&df);
+  rpol_clear(&fin);
+  return err;
 }

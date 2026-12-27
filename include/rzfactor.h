@@ -75,8 +75,8 @@ bool rz_trialdiv_factor(rz_t* f, const rz_t* n, u64 g);
  *               iterations.
  *
  * @par Algorithm Reference:
- * M. A. Pollard, "A Monte Carlo Factoring Method," Mathematical
- * Computation, vol. 32, no. 140, 1978.
+ * J. M. Pollard [4], "A Monte Carlo method for factorization," BIT 15
+ * (1975), 331–334.
  * @see rz_pollard_rho()
  */
 bool rz_pollard_rho_inner(rz_t* f, const rz_t* n);
@@ -102,8 +102,8 @@ bool rz_pollard_rho_inner(rz_t* f, const rz_t* n);
  * @return false If all 64 attempts failed.
  *
  * @par Algorithm Reference:
- * M. A. Pollard, "A Monte Carlo Factoring Method," Mathematical
- * Computation, vol. 32, no. 140, 1978.
+ * J. M. Pollard [4], "A Monte Carlo method for factorization," BIT 15
+ * (1975), 331–334.
  * @see rz_pollard_rho_inner(), rz_factorize()
  */
 bool rz_pollard_rho(rz_t* f, const rz_t* n);
@@ -146,11 +146,87 @@ bool rz_pollard_rho(rz_t* f, const rz_t* n);
  * composite, or RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * M. A. Pollard, "A Monte Carlo Factoring Method," Mathematical
- * Computation, vol. 32, no. 140, 1978.
+ * J. M. Pollard [4], "A Monte Carlo method for factorization," BIT 15
+ * (1975), 331–334 (rho); Handbook of Applied Cryptography [2],
+ * Algorithm 3.14 (p-1).
  * @see rz_pollard_rho(), rz_pollard_p_minus_one()
  */
 rabin_err_t rz_factorize(rvec_t* v, const rz_t* n);
+
+/**
+ * @brief Find a non-trivial factor of a composite \f$n\f$ with the
+ * quadratic sieve.
+ *
+ * Let \f$b = 2^{64}\f$ and \f$n =\f$ n->size in limbs. Following the
+ * handbook's algorithm 3.21:
+ *
+ *   \f$m = \lfloor\sqrt{n}\rfloor\f$; the factor base is
+ *   \f$S = \{2\} \cup \{p \le B : (n \mid p) = 1\}\f$ plus a sign column
+ *   for \f$-1\f$ (the prime 2 is included for odd \f$n\f$: it divides
+ *   \f$q(x)\f$ for half of all \f$x\f$, and \f$n \equiv 1 \pmod 2\f$ makes
+ *   it a residue trivially); \f$q(x) = (x + m)^2 - n\f$ for
+ *   \f$x = 0, \pm 1, \pm 2, \ldots\f$; smooth \f$q(x) = \prod p_j^{e_j}\f$
+ *   yield relations with parity vectors \f$v_i = (e_{ij} \bmod 2)_j\f$
+ *   stored as bitsets; a GF(2) dependency \f$\sum_{i \in T} v_i = 0\f$
+ *   from forward-echelon elimination gives
+ *   \f$x = \prod_{i \in T} (x_i + m) \bmod n\f$ and
+ *   \f$y = \prod_j p_j^{(\sum_{i \in T} e_{ij})/2} \bmod n\f$; the
+ *   factor is \f$d = \gcd(x - y, n)\f$ when \f$1 < d < n\f$.
+ *
+ * Engineering choices beyond the handbook text:
+ *   - even \f$n > 3\f$ returns \f$f = 2\f$ immediately (trial-division
+ *     pre-step; also covers \f$n = 2^k\f$);
+ *   - each candidate is additionally gcd-tested against \f$n\f$ before
+ *     the smoothness test, so a \f$q(x)\f$ sharing a factor with \f$n\f$
+ *     yields it immediately instead of being discarded as non-smooth;
+ *   - instead of the handbook's pair replacement on \f$x \equiv \pm y\f$,
+ *     a slack of 64 extra relations per round guarantees a null space of
+ *     at least 64 dependency vectors, which are tried in order; up to two
+ *     collection rounds run before giving up;
+ *   - the factor base bound \f$B\f$ is chosen from a bit-length heuristic
+ *     table (capped at 25000), and total trial divisions are budgeted;
+ *     exhausting the budget returns RABIN_ERR_INVALID_ARG rather than
+ *     looping forever.
+ *
+ * Domain: \f$n\f$ must be a positive composite that is not a prime
+ * power, per the handbook INPUT. \f$n \le 3\f$ and odd prime powers are
+ * rejected with RABIN_ERR_INVALID_ARG; prime \f$n\f$ with
+ * RABIN_ERR_PRIME.
+ *
+ * Practical bounds (measured): 2^79 ≈ 0.2 s, 2^87 ≈ 1.6 s, 2^95 ≈ 2.3 s;
+ * at ~2^99 and beyond the trial-division budget is exhausted and
+ * RABIN_ERR_INVALID_ARG is returned. The 2^128 planning target would
+ * need a sieving relation collector (future work).
+ *
+ * Complexity:
+ *   - Time: relation collection \f$O(\text{candidates} \cdot t \cdot
+ * n_l)\f$ (dominant), GF(2) elimination \f$O(t \cdot R^2 / 64)\f$ word
+ * operations, root assembly \f$O(|T| \cdot t \cdot n_l + |T| \log n \cdot
+ * n_l^2)\f$, where \f$t = |S|\f$, \f$R \le t + 1 + 128\f$ relations,
+ * \f$n_l =\f$ n->size
+ *   - Auxiliary memory: \f$O(t \cdot R / 8)\f$ bytes for the bitset
+ *     matrix (≈ 1.5 MB at the bound cap) plus \f$O(R)\f$ limbs
+ *   - Output memory: \f$O(n_l)\f$ limbs for \f$f\f$
+ *
+ * @param[out] f Non-trivial factor \f$d\f$ with \f$1 < d < n\f$ and
+ * \f$d \mid n\f$.
+ * @param[in]  n Number to factor (positive composite, not a prime
+ * power; even \f$n\f$ short-circuits to \f$f = 2\f$).
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
+ * RABIN_ERR_INVALID_ARG (\f$n \le 3\f$, odd prime power, or the trial
+ * -division budget exhausted before a dependency resolved),
+ * RABIN_ERR_PRIME (\f$n\f$ prime), or RABIN_ERR_OUT_OF_MEMORY.
+ *
+ * @pre \f$n\f$ is a positive composite that is not a prime power (or
+ * even, in which case \f$f = 2\f$ is returned immediately).
+ *
+ * @par Algorithm Reference:
+ * Handbook of Applied Cryptography [2], Algorithm 3.21 (quadratic
+ * sieve).
+ *
+ * @see rz_factorize(), rz_pollard_rho(), rz_isqrt()
+ */
+rabin_err_t rz_quadratic_sieve(rz_t* f, const rz_t* n);
 
 /**
  * @brief One stage of Pollard's \f$p - 1\f$ method.
@@ -183,8 +259,8 @@ rabin_err_t rz_factorize(rvec_t* v, const rz_t* n);
  * @return false If no factor was found.
  *
  * @par Algorithm Reference:
- * M. A. Pollard, "A Monte Carlo Factoring Method," Mathematical
- * Computation, vol. 32, no. 140, 1978.
+ * Handbook of Applied Cryptography [2], Algorithm 3.14 (Pollard's
+ * p-1 method).
  * @see rz_pollard_p_minus_one()
  */
 bool rz_pollard_p_minus_one_stage_1(rz_t* f, const rz_t* n, u64 B,
@@ -218,8 +294,8 @@ bool rz_pollard_p_minus_one_stage_1(rz_t* f, const rz_t* n, u64 B,
  * @return false If all stages failed.
  *
  * @par Algorithm Reference:
- * M. A. Pollard, "A Monte Carlo Factoring Method," Mathematical
- * Computation, vol. 32, no. 140, 1978.
+ * Handbook of Applied Cryptography [2], Algorithm 3.14 (Pollard's
+ * p-1 method).
  * @see rz_pollard_p_minus_one_stage_1(), rz_factorize()
  */
 bool rz_pollard_p_minus_one(rz_t* f, const rz_t* n);

@@ -30,6 +30,22 @@
 rabin_err_t rz_alloc(rz_t* r, u64 capacity);
 
 /**
+ * @brief Mask off the high limbs: \f$r = a \bmod b^{\text{nlimbs}}\f$.
+ *
+ * Copies the lowest \f$\min(\text{nlimbs}, a\text{->size})\f$ limbs of
+ * \f$a\f$ into \f$r\f$ and trims leading zero limbs. \f$a\f$ must be
+ * non-negative. \f$r\f$ may alias \f$a\f$.
+ *
+ * @param[out] r      Destination (initialized rz_t; grown as needed).
+ * @param[in]  a      Source (\f$a \ge 0\f$).
+ * @param[in]  nlimbs Number of low limbs to keep (\f$b = 2^{64}\f$).
+ *
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR if r or a is
+ *         NULL, or RABIN_ERR_OUT_OF_MEMORY if the limb buffer grows.
+ */
+rabin_err_t rz_mask_low(rz_t* r, const rz_t* a, u64 nlimbs);
+
+/**
  * @brief Read exactly len bytes from fd, retrying on EINTR and short reads.
  *
  * A single read() from /dev/urandom or a pipe may return fewer bytes than

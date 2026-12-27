@@ -256,9 +256,8 @@ u64 u64_mul_goldilocks(u64 a, u64 b);
  * @param[in]  p   Prime modulus (odd).
  *
  * @par Algorithm Reference:
- * P. L. Montgomery, "Modular Multiplication and Exponentiation on
- * General-Purpose Machines," Software: Practice and Experience, vol. 16,
- * no. 5, 1985.
+ * P. L. Montgomery [17], "Modular multiplication without trial
+ * division," Mathematics of Computation 44 (1985), 519–521.
  * @see u64_mont_redc(), u64_mont_mul()
  */
 void u64_mont_init(u64_mont_ctx_t* ctx, u64 p);
@@ -395,9 +394,9 @@ u64 u64_mont_inverse(u64 a_mont, const u64_mont_ctx_t* ctx);
  * @param[in]    ctx NTT context.
  *
  * @par Algorithm Reference:
- * C. M. Cooley and J. W. Tukey, "An Algorithm for the Machine
- * Calculation of Complex Fourier Series," Mathematics of Computation,
- * vol. 19, no. 90, 1965.
+ * C. M. Cooley and J. W. Tukey [20], "An Algorithm for the Machine
+ * Calculation of Complex Fourier Series," Mathematics of Computation
+ * 19 (1965), 297–301.
  * @see u64_ntt_cyclic_inverse(), u64_ntt_cyclic_inverse_montgomery_in()
  */
 void u64_ntt_cyclic_forward(u64* a_hat, const u64* a, const u64_ntt_ctx_t* ctx);
@@ -586,9 +585,8 @@ u64_ntt_ctx_t* u64_ntt_ctx_goldilocks_cached(u64 k);
  * u64_ntt_ctx_goldilocks_cached().
  *
  * @par Algorithm Reference:
- * W. Gentleman and G. Sande, "Basic Optimizations of Fast Fourier
- * Transform Algorithms," IEEE Trans. Audio Electroacoust., vol. 16,
- * no. 3, 1968.
+ * W. M. Gentleman and G. Sande [21], "Fast Fourier transforms — for
+ * fun and profit," AFIPS Conference Proceedings 29 (1966), 563–578.
  * @see u64_ntt_goldilocks_inverse(), u64_ntt_ctx_goldilocks_cached()
  */
 void u64_ntt_goldilocks_forward(u64* a_hat, const u64* a,

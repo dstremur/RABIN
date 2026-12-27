@@ -33,9 +33,8 @@
  * RABIN_ERR_INVALID_ARG (negative \f$n\f$) / RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * E. Lucas, "Theorie des fonctions numeriques periodiques, des
- * fonctions entieres et des nombres qui se rapportent aux nombres
- * premiers," Journal de Mathematiques Pures et Appliees, vol. 3, 1878.
+ * E. Lucas [7], "Théorie des fonctions numériques simplement
+ * périodiques," American Journal of Mathematics 1 (1878).
  * @see rz_lucas_solve_mod()
  */
 rabin_err_t rz_lucas_solve(rz_t* u, rz_t* v, const rz_t* p, const rz_t* q,

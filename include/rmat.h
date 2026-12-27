@@ -400,8 +400,9 @@ rabin_err_t rmat_vm(rvec_t* r, const rmat_t* A, rvec_t* v);
  * RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * J. Hadamard, "Note sur les Determinants," Comptes Rendus de l'Academie
- * des Sciences, vol. 117, 1893.
+ * Hadamard's determinant inequality (J. Hadamard, 1893); historical
+ * source: V. M. Maz'ya and T. Shaposhnikova [26], "Jacques Hadamard:
+ * A Universal Mathematician," American Mathematical Society, 1999.
  */
 rabin_err_t rmat_hadamard(rz_t* r, const rmat_t* A);
 
@@ -580,9 +581,9 @@ rabin_err_t rmat_det(rz_t* d, const rmat_t* A);
  * RABIN_ERR_MATRIX_DIM, or RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * D. H. Bareiss, "A Division-Free Analogue of the Gaussian Algorithm
- * for Solving Linear Systems of Linear Equations," Numerische
- * Mathematik, vol. 22, no. 2, 1974.
+ * E. H. Bareiss [22], "Sylvester's identity and multistep
+ * integer-preserving Gaussian elimination," Mathematics of Computation
+ * 22 (1968), 565–578.
  * @see rmat_det()
  */
 rabin_err_t rmat_det_bareiss(rz_t* det, const rmat_t* A);
@@ -812,9 +813,10 @@ rabin_err_t rmat_inv_unimodular(rmat_t* B, const rmat_t* A);
  * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
  * or RABIN_ERR_OUT_OF_MEMORY.
  * @par Algorithm Reference:
- * E. G. Bareiss, "Recursive determinants", Numer. Math. 13 (1968);
- * H. Cohen, "A Course in Computational Algebraic Number Theory",
- * Alg. 2.3.1 (exact elimination).
+ * E. H. Bareiss [22], "Sylvester's identity and multistep
+ * integer-preserving Gaussian elimination," Mathematics of Computation
+ * 22 (1968), 565–578; H. Cohen [1], Algorithm 2.3.1 (exact
+ * elimination).
  * @see rmat_rref(), rmat_det_bareiss()
  */
 rabin_err_t rmat_rank(u64* rank, const rmat_t* A);
@@ -842,8 +844,9 @@ rabin_err_t rmat_rank(u64* rank, const rmat_t* A);
  * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
  * RABIN_ERR_MATRIX_DIM, RABIN_ERR_OVERFLOW, or RABIN_ERR_OUT_OF_MEMORY.
  * @par Algorithm Reference:
- * H. Cohen, "A Course in Computational Algebraic Number Theory",
- * Alg. 2.7 (Gauss-Jordan elimination, exact).
+ * H. Cohen [1], "A Course in Computational Algebraic Number Theory,"
+ * Springer-Verlag, Berlin, 1993, Alg. 2.7 (Gauss-Jordan elimination,
+ * exact).
  * @see rmat_rank(), rmat_solve()
  */
 rabin_err_t rmat_rref(rmatq_t* R, u64* rank, const rmat_t* A);
@@ -880,8 +883,9 @@ rabin_err_t rmat_rref(rmatq_t* R, u64* rank, const rmat_t* A);
  * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
  * RABIN_ERR_MATRIX_DIM, RABIN_ERR_OVERFLOW, or RABIN_ERR_OUT_OF_MEMORY.
  * @par Algorithm Reference:
- * E. G. Bareiss, "Recursive determinants", Numer. Math. 13 (1968);
- * exact-preserving variant of Gauss elimination with row exchanges.
+ * E. H. Bareiss [22], "Sylvester's identity and multistep
+ * integer-preserving Gaussian elimination," Mathematics of Computation
+ * 22 (1968), 565–578 (exact-preserving variant with row exchanges).
  * @see rmat_det(), rmat_mul(), rmat_solve()
  */
 rabin_err_t rmat_lu(rmat_t* L, rmat_t* U, u64* P, const rmat_t* A);
@@ -1044,8 +1048,9 @@ rabin_err_t rmat_trace(rz_t* t, const rmat_t* A);
  * RABIN_ERR_MATRIX_DIM, or RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * V. P. Danilevsky, "On a Method of Calculating the Eigenvectors of a
- * Matrix," Uch. Zap. LGU, ser. Mat. Fiz. Khim. Nauk, no. 17, 1966.
+ * Danilevsky's method for the characteristic polynomial; classical
+ * reference: V. N. Faddeeva [25], "Computational Methods of Linear
+ * Algebra," Dover, 1959.
  */
 rabin_err_t rmat_charpoly_adj(rpol_t* p, rmat_t* J, const rmat_t* A);
 
@@ -1089,10 +1094,10 @@ rabin_err_t rmat_charpoly_adj(rpol_t* p, rmat_t* J, const rmat_t* A);
  * or dependent columns), or RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * H. Cohen, "A Course in Computational Algebraic Number Theory,"
- * Springer-Verlag, Berlin, 1993, Algorithm 2.6.7;
- * H. W. Lenstra, H. W. Lenstra, and L. Lovasz, "Factoring Polynomials
- * in Polynomial Time," Mathematics with the IBM 3090 Computer, 1982.
+ * H. Cohen [1], "A Course in Computational Algebraic Number Theory,"
+ * Springer-Verlag, Berlin, 1993, Algorithm 2.6.7; A. K. Lenstra,
+ * H. W. Lenstra Jr. and L. Lovász [24], "Factoring polynomials with
+ * rational coefficients," Mathematische Annalen 261 (1982), 515–534.
  * @see rmat_mlll()
  */
 rabin_err_t rmat_lll(rmat_t* B, u64 n, double delta, rmat_t* H);
@@ -1144,7 +1149,7 @@ rabin_err_t rmat_lll(rmat_t* B, u64 n, double delta, rmat_t* H);
  * or \f$B \text{-}>\text{rows} > n\f$), or RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * H. Cohen, "A Course in Computational Algebraic Number Theory,"
+ * H. Cohen [1], "A Course in Computational Algebraic Number Theory,"
  * Springer-Verlag, Berlin, 1993, Algorithm 2.4.5 (rank-revealing HNF
  * with transformation) and Algorithm 2.6.7 (LLL), in the spirit of
  * Algorithm 2.6.8 (MLLL, after P. Pohst).
@@ -1168,7 +1173,7 @@ rabin_err_t rmat_mlll(rmat_t* B, u64 n, double delta, rmat_t* H, u64* rank);
  * RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * H. Cohen, "A Course in Computational Algebraic Number Theory,"
+ * H. Cohen [1], "A Course in Computational Algebraic Number Theory,"
  * Springer-Verlag, Berlin, 1993, Algorithm 2.4.4.
  * @see rmat_hermite_gcd(), rmat_hermite_mod_d()
  */
@@ -1196,7 +1201,7 @@ rabin_err_t rmat_hermite(rmat_t* W, const rmat_t* A);
  * RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * H. Cohen, "A Course in Computational Algebraic Number Theory,"
+ * H. Cohen [1], "A Course in Computational Algebraic Number Theory,"
  * Springer-Verlag, Berlin, 1993, Algorithm 2.4.5.
  * @see rmat_hermite(), rmat_hermite_mod_d()
  */
@@ -1242,7 +1247,7 @@ rabin_err_t rmat_hermite_gcd(rmat_t* W, const rmat_t* A);
  * RABIN_ERR_DIV_BY_ZERO, or RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * H. Cohen, "A Course in Computational Algebraic Number Theory,"
+ * H. Cohen [1], "A Course in Computational Algebraic Number Theory,"
  * Springer-Verlag, Berlin, 1993, Algorithm 2.4.8 (based on the method
  * of Domich, Klee, and Wets).
  * @see rmat_hermite(), rmat_hermite_gcd()
@@ -1403,7 +1408,7 @@ bool rmat_hnf_verify(const rmat_t* A, const rmat_t* H, const rmat_t* U);
  * @pre K must be uninitialized or previously cleared.
  *
  * @par Algorithm Reference:
- * Cohen, A Course in Computational Algebraic Number Theory, Alg. 2.7.3
+ * H. Cohen [1], Algorithm 2.7.3
  * (kernel via HNF transform) followed by rmat_lll().
  *
  * @see rmat_kernel_lll(), rmat_kernel_image(), rmat_lll()
@@ -1430,7 +1435,7 @@ rabin_err_t rmat_kernel(const rmat_t* A, rmat_t* K);
  * @pre K must be uninitialized or previously cleared.
  *
  * @par Algorithm Reference:
- * Cohen, A Course in Computational Algebraic Number Theory, Alg. 2.7.2.
+ * H. Cohen [1], Algorithm 2.7.2.
  *
  * @see rmat_kernel()
  */
@@ -1457,7 +1462,7 @@ rabin_err_t rmat_kernel_lll(const rmat_t* A, rmat_t* K);
  * @pre H must be uninitialized or previously cleared.
  *
  * @par Algorithm Reference:
- * Cohen, A Course in Computational Algebraic Number Theory, Alg. 2.7.1.
+ * H. Cohen [1], Algorithm 2.7.1.
  *
  * @see rmat_kernel(), rmat_lll()
  */
@@ -1494,7 +1499,7 @@ rabin_err_t rmat_kernel_image(const rmat_t* A, rmat_t* H, u64* p);
  * @pre REL must be uninitialized or previously cleared.
  *
  * @par Algorithm Reference:
- * Cohen, A Course in Computational Algebraic Number Theory, Alg. 2.7.4.
+ * H. Cohen [1], Algorithm 2.7.4.
  *
  * @see rmat_algebraic_relation(), rmat_lll()
  */
@@ -1529,7 +1534,7 @@ rabin_err_t rmat_linear_dependence(const double* re, const double* im, u64 n,
  * @pre poly must be uninitialized or previously cleared.
  *
  * @par Algorithm Reference:
- * Cohen, A Course in Computational Algebraic Number Theory, Alg. 2.7.5.
+ * H. Cohen [1], Algorithm 2.7.5.
  *
  * @see rmat_linear_dependence()
  */

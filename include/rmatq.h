@@ -529,7 +529,9 @@ rabin_err_t rmatq_trace(rq_t* t, const rmatq_t* A);
  * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
  * RABIN_ERR_MATRIX_DIM, or RABIN_ERR_OUT_OF_MEMORY.
  * @par Algorithm Reference:
- * E. G. Bareiss, "Recursive determinants", Numer. Math. 13 (1968).
+ * E. H. Bareiss [22], "Sylvester's identity and multistep
+ * integer-preserving Gaussian elimination," Mathematics of Computation
+ * 22 (1968), 565–578.
  * @see rmat_det_bareiss()
  */
 rabin_err_t rmatq_det(rq_t* d, const rmatq_t* A);
@@ -557,8 +559,9 @@ rabin_err_t rmatq_det(rq_t* d, const rmatq_t* A);
  * RABIN_ERR_DIV_BY_ZERO (zero pivot), or RABIN_ERR_INVALID_ARG (negative
  * pivot or a pivot that is not a rational square).
  * @par Algorithm Reference:
- * Algorithm 2.7.6 (Cholesky decomposition), H. Cohen, A Course in
- * Computational Algebraic Number Theory.
+ * H. Cohen [1], "A Course in Computational Algebraic Number Theory,"
+ * Springer-Verlag, Berlin, 1993, Algorithm 2.7.6 (Cholesky
+ * decomposition).
  * @see rmatq_get(), rmatq_set()
  */
 rabin_err_t rmatq_cholesky(rmatq_t* C, const rmatq_t* A);
@@ -649,8 +652,9 @@ rabin_err_t rmatq_rank(u64* rank, const rmatq_t* A);
  * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
  * RABIN_ERR_DIV_BY_ZERO, or RABIN_ERR_OUT_OF_MEMORY.
  * @par Algorithm Reference:
- * H. Cohen, "A Course in Computational Algebraic Number Theory",
- * Alg. 2.7 (Gauss-Jordan elimination, exact).
+ * H. Cohen [1], "A Course in Computational Algebraic Number Theory,"
+ * Springer-Verlag, Berlin, 1993, Alg. 2.7 (Gauss-Jordan elimination,
+ * exact).
  * @see rmat_rref(), rmatq_solve()
  */
 rabin_err_t rmatq_rref(rmatq_t* R, u64* rank);
@@ -746,11 +750,12 @@ rabin_err_t rmatq_solve(rmatq_t* X, const rmatq_t* A, const rmatq_t* B);
  * RABIN_ERR_INVALID_ARG (\f$n = 0\f$, or a Cholesky pivot is not strictly
  * positive), or RABIN_ERR_DIV_BY_ZERO (zero pivot).
  * @par Algorithm Reference:
- * H. Cohen, "A Course in Computational Algebraic Number Theory,"
+ * H. Cohen [1], "A Course in Computational Algebraic Number Theory,"
  * Springer-Verlag, Berlin, 1993, Algorithms 2.7.5 (short vectors),
- * 2.7.6 (Cholesky) and 2.7.7 (Fincke-Pohst); P. Fincke, M. Pohst,
- * "A new procedure for computing local height bounds," Mathematics of
- * Computation, vol. 35, 1980.
+ * 2.7.6 (Cholesky) and 2.7.7 (Fincke-Pohst); U. Fincke and M. Pohst
+ * [23], "Improved methods for calculating vectors of short length in
+ * a lattice, including a complexity analysis," Mathematics of
+ * Computation 44 (1985), 463–471.
  * @see rmatq_cholesky(), rmat_lll()
  */
 rabin_err_t rmatq_fincke_pohst(rvec_t* x, rq_t* norm, const rmatq_t* A);

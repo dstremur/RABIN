@@ -613,6 +613,135 @@ cleanup:
   return err;
 }
 
+/* Algorithm 14.61 (binary extended GCD). See include/rzmath.h. */
+rabin_err_t rz_gcd_extended_binary(rz_t* u, rz_t* v, rz_t* d, const rz_t* a,
+                                   const rz_t* b)
+{
+  if (u == NULL || v == NULL || d == NULL || a == NULL || b == NULL)
+    return RABIN_ERR_NULL_PTR;
+
+  rabin_err_t err = RABIN_SUCCESS;
+  rz_t x, y, uu, vv, A, B, C, D;
+  if (rz_init_multi(&x, &y, &uu, &vv, &A, &B, &C, &D, NULL) != RABIN_SUCCESS)
+    return RABIN_ERR_OUT_OF_MEMORY;
+
+  bool a_neg = a->is_neg;
+  bool b_neg = b->is_neg;
+
+  // Zero convention matches rz_gcd_extended(): gcd(0,0) = 0 with
+  // (u,v) = (1,0); gcd(a,0) = |a| with (u,v) = (sgn a, 0); symmetric
+  // for (0,b). The binary loop below cannot handle a zero operand (the
+  // "while even" halving of 0 never terminates).
+  if (rz_is_zero(a) && rz_is_zero(b)) {
+    TRY(rz_set_u64(u, 1));
+    TRY(rz_set_u64(v, 0));
+    TRY(rz_set_u64(d, 0));
+    goto cleanup;
+  }
+  if (rz_is_zero(a)) {
+    TRY(rz_copy(d, b));
+    d->is_neg = false;
+    TRY(rz_set_u64(u, 0));
+    TRY(rz_set_u64(v, 1));
+    if (b_neg) TRY(rz_neg(v, v));
+    goto cleanup;
+  }
+  if (rz_is_zero(b)) {
+    TRY(rz_copy(d, a));
+    d->is_neg = false;
+    TRY(rz_set_u64(v, 0));
+    TRY(rz_set_u64(u, 1));
+    if (a_neg) TRY(rz_neg(u, u));
+    goto cleanup;
+  }
+
+  // The loop runs on magnitudes (gcd(a,b) == gcd(|a|,|b|)); input signs
+  // are re-applied to the cofactors at the end.
+  TRY(rz_copy(&x, a));
+  x.is_neg = false;
+  TRY(rz_copy(&y, b));
+  y.is_neg = false;
+
+  // Step 2: factor out the common power of two (k counts it).
+  u64 k = 0;
+  while (rz_is_even(&x) && rz_is_even(&y)) {
+    TRY(rz_rshift1(&x));
+    TRY(rz_rshift1(&y));
+    k++;
+  }
+
+  // Step 3: working pair and coefficient trackers. Invariant:
+  //   A*x + B*y == uu   and   C*x + D*y == vv
+  // holds throughout (x, y are the step-2 reduced magnitudes).
+  TRY(rz_copy(&uu, &x));
+  TRY(rz_copy(&vv, &y));
+  TRY(rz_set_u64(&A, 1));
+  TRY(rz_set_u64(&B, 0));
+  TRY(rz_set_u64(&C, 0));
+  TRY(rz_set_u64(&D, 1));
+
+  for (;;) {
+    // Step 4: halve uu. When A, B are not both even, (A+y)/2 and
+    // (B-x)/2 are exact: the invariant A*x + B*y == uu (uu even) forces
+    // the required parities (case analysis on x, y parities).
+    while (rz_is_even(&uu)) {
+      TRY(rz_rshift1(&uu));
+      if (rz_is_even(&A) && rz_is_even(&B)) {
+        TRY(rz_rshift1(&A));
+        TRY(rz_rshift1(&B));
+      } else {
+        TRY(rz_add(&A, &A, &y));
+        TRY(rz_rshift1(&A));
+        TRY(rz_sub(&B, &B, &x));
+        TRY(rz_rshift1(&B));
+      }
+    }
+
+    // Step 5: halve vv (same parity correction).
+    while (rz_is_even(&vv)) {
+      TRY(rz_rshift1(&vv));
+      if (rz_is_even(&C) && rz_is_even(&D)) {
+        TRY(rz_rshift1(&C));
+        TRY(rz_rshift1(&D));
+      } else {
+        TRY(rz_add(&C, &C, &y));
+        TRY(rz_rshift1(&C));
+        TRY(rz_sub(&D, &D, &x));
+        TRY(rz_rshift1(&D));
+      }
+    }
+
+    // Step 6: subtract the smaller from the larger; the difference of
+    // two odd values is even, so the next iteration halves it away.
+    if (rz_cmp(&uu, &vv) >= 0) {
+      TRY(rz_sub(&uu, &uu, &vv));
+      TRY(rz_sub(&A, &A, &C));
+      TRY(rz_sub(&B, &B, &D));
+    } else {
+      TRY(rz_sub(&vv, &vv, &uu));
+      TRY(rz_sub(&C, &C, &A));
+      TRY(rz_sub(&D, &D, &B));
+    }
+
+    // Step 7: u == 0 means vv holds gcd(|x|, |y|); the cofactors are
+    // (C, D) and the gcd is 2^k * vv.
+    if (rz_is_zero(&uu)) break;
+  }
+
+  // d = 2^k * vv >= 0; re-apply the input signs to the cofactors so
+  // that u*a + v*b == d holds for the original signed inputs.
+  TRY(rz_lshift(d, &vv, (int)k));
+  d->is_neg = false;
+  TRY(rz_copy(u, &C));
+  TRY(rz_copy(v, &D));
+  if (a_neg) u->is_neg = !u->is_neg;
+  if (b_neg) v->is_neg = !v->is_neg;
+
+cleanup:
+  rz_clear_multi(&x, &y, &uu, &vv, &A, &B, &C, &D, NULL);
+  return err;
+}
+
 rabin_err_t rz_gcd_extended_lehmer(rz_t* u, rz_t* v, rz_t* d, const rz_t* a,
                                    const rz_t* b)
 {
@@ -742,7 +871,6 @@ cleanup:
   return err;
 }
 
-// Implement modified version later
 rabin_err_t rz_cornacchia(rz_t* x, rz_t* y, const rz_t* p, const rz_t* d)
 {
   if (x == NULL || y == NULL || p == NULL || d == NULL)
@@ -819,37 +947,191 @@ cleanup:
   return err;
 }
 
-// Algorithm 3.39
 rabin_err_t rz_sqrt_mod_p(rz_t* r, rz_t* neg_r, const rz_t* p, const rz_t* a)
 {
-  rz_t p_min_one, four_a, b, desc, u, v, n;
-  rz_init_multi(&p_min_one, &b, &four_a, &desc, &u, &v, &n, NULL);
+  if (r == NULL || neg_r == NULL || p == NULL || a == NULL)
+    return RABIN_ERR_NULL_PTR;
 
-  rz_sub(&p_min_one, p, &RZ_ONE);
-  rz_mul_i64(&four_a, a, 4);
-  // 1. Choose random b \in Z_p s.t. b^2 - 4a is non-residue mod p
+  rabin_err_t err = RABIN_SUCCESS;
+  rz_t p_min_one, four_a, b, desc, u, v, n, five;
+  if (rz_init_multi(&p_min_one, &b, &four_a, &desc, &u, &v, &n, &five, NULL) !=
+      RABIN_SUCCESS)
+    return RABIN_ERR_OUT_OF_MEMORY;
+
+  TRY(rz_set_i64(&five, 5));
+  if (rz_is_even(p) || rz_cmp(p, &five) < 0) {
+    err = RABIN_ERR_INVALID_ARG;
+    goto cleanup;
+  }
+
+  if (rz_is_zero(a)) {
+    TRY(rz_set_u64(r, 0));
+    TRY(rz_set_u64(neg_r, 0));
+    goto cleanup;
+  }
+
+  TRY(rz_sub(&p_min_one, p, &RZ_ONE));
+  TRY(rz_mul_i64(&four_a, a, 4));
+
+  // 1. Choose random b in [1, p-1] until b^2 - 4a is a quadratic
+  //    nonresidue mod p. About half of all b qualify, so the expected
+  //    number of draws is 2; the cap only fires on invalid input.
+  u64 trials = 0;
   do {
-    rz_gen_random_range(&b, &RZ_ONE, &p_min_one);
-    rz_sqr(&desc, &b);
-    rz_sub(&desc, &desc, &four_a);
-
+    TRY(rz_gen_random_range(&b, &RZ_ONE, &p_min_one));
+    TRY(rz_sqr(&desc, &b));
+    TRY(rz_sub(&desc, &desc, &four_a));
+    if (++trials > 4096) {
+      err = RABIN_ERR_INVALID_ARG;
+      goto cleanup;
+    }
   } while (rz_jacobi(&desc, p) != -1);
 
-  // 3. Compute x^{(p + 1) / 2}
+  // 2. n = (p - 1) / 2; the Lucas pair (U_n, V_n) for P = b, Q = a then
+  //    yields the root r = -a * U_n mod p (see include/rzmath.h).
+  TRY(rz_copy(&n, &p_min_one));
+  TRY(rz_rshift1(&n));
+  TRY(rz_lucas_mod(&u, &v, &b, a, &n, p));
 
-  rz_copy(&n, &p_min_one);
-  rz_rshift1(&n);
+  TRY(rz_neg(r, &u));
+  TRY(rz_mul(r, r, a));
+  TRY(rz_mod_pos(r, r, p));
 
-  rz_lucas_mod(&u, &v, &b, a, &n, p);
+  TRY(rz_neg(neg_r, r));
+  TRY(rz_mod_pos(neg_r, neg_r, p));
 
-  rz_neg(r, &u);
-  rz_mul(r, r, a);
-  rz_mod(r, r, p);
+cleanup:
+  rz_clear_multi(&p_min_one, &b, &four_a, &desc, &u, &v, &n, &five, NULL);
+  return err;
+}
 
-  rz_neg(neg_r, r);
-  rz_mod(neg_r, neg_r, p);
+/* Algorithms 3.36/3.37 (fast sqrt mod p). See include/rzmath.h. */
+rabin_err_t rz_sqrt_mod_p_fast(rz_t* r, rz_t* neg_r, const rz_t* p,
+                               const rz_t* a)
+{
+  if (r == NULL || neg_r == NULL || p == NULL || a == NULL)
+    return RABIN_ERR_NULL_PTR;
 
-  rz_clear_multi(&p_min_one, &b, &four_a, &desc, &u, &v, &n, NULL);
+  rabin_err_t err = RABIN_SUCCESS;
+  rz_t exp, d, t, two_a, four_a;
+  if (rz_init_multi(&exp, &d, &t, &two_a, &four_a, NULL) != RABIN_SUCCESS)
+    return RABIN_ERR_OUT_OF_MEMORY;
 
-  return RABIN_SUCCESS;
+  // 0 is its own (double) square root, matching rz_tonelli_shanks().
+  if (rz_is_zero(a)) {
+    TRY(rz_set_u64(r, 0));
+    TRY(rz_set_u64(neg_r, 0));
+    goto cleanup;
+  }
+
+  // The case analysis needs a genuine odd modulus >= 3; the Jacobi
+  // check below rejects even or tiny p and any nonresidue a (same
+  // contract as rz_tonelli_shanks()).
+  TRY(rz_set_i64(&t, 3));
+  if (rz_is_even(p) || rz_cmp(p, &t) < 0) {
+    err = RABIN_ERR_INVALID_ARG;
+    goto cleanup;
+  }
+  if (rz_jacobi(a, p) != 1) {
+    err = RABIN_ERR_INVALID_ARG;
+    goto cleanup;
+  }
+
+  u64 m8 = (u64)rz_get_bit(p, 0) | ((u64)rz_get_bit(p, 1) << 1) |
+           ((u64)rz_get_bit(p, 2) << 2);
+
+  if (m8 == 3 || m8 == 7) {
+    // Algorithm 3.36: p = 3 (mod 4): r = a^((p+1)/4) mod p. The shift
+    // is exact because p + 1 = 0 (mod 4) here.
+    TRY(rz_add_u64(&exp, p, 1));
+    TRY(rz_rshift(&exp, &exp, 2));
+    TRY(rz_mod_exp(r, a, &exp, p));
+  } else if (m8 == 5) {
+    // Algorithm 3.37: p = 5 (mod 8). d = a^((p-1)/4) is a square root
+    // of 1, hence 1 or p-1 for prime p.
+    TRY(rz_sub(&exp, p, &RZ_ONE));
+    TRY(rz_rshift(&exp, &exp, 2));
+    TRY(rz_mod_exp(&d, a, &exp, p));
+
+    if (rz_is_eq_i64(&d, 1)) {
+      TRY(rz_add_u64(&exp, p, 3));
+      TRY(rz_rshift(&exp, &exp, 3));
+      TRY(rz_mod_exp(r, a, &exp, p));
+    } else {
+      // d must be p-1 for a genuine prime; anything else means the
+      // inputs violate the preconditions (e.g. composite p).
+      TRY(rz_sub(&t, p, &RZ_ONE));
+      if (rz_cmp(&d, &t) != 0) {
+        err = RABIN_ERR_INVALID_ARG;
+        goto cleanup;
+      }
+      // d == p-1: r = (2a) * (4a)^((p-5)/8) mod p.
+      TRY(rz_set_i64(&t, 5));
+      TRY(rz_sub(&exp, p, &t));
+      TRY(rz_rshift(&exp, &exp, 3));
+      TRY(rz_mul_i64(&four_a, a, 4));
+      TRY(rz_mod_exp(&t, &four_a, &exp, p));
+      TRY(rz_add(&two_a, a, a));
+      TRY(rz_mul(r, &two_a, &t));
+      TRY(rz_mod(r, r, p));
+    }
+  } else {
+    // p = 1 (mod 4): no shortcut, fall back to Tonelli-Shanks.
+    TRY(rz_tonelli_shanks(r, a, p));
+  }
+
+  // Conjugate root: p - r is already in [1, p-1] for r in [1, p-1]
+  // (r == 0 is impossible here: the Jacobi check forces gcd(a, p) = 1).
+  TRY(rz_sub(neg_r, p, r));
+
+cleanup:
+  rz_clear_multi(&exp, &d, &t, &two_a, &four_a, NULL);
+  return err;
+}
+
+/* Algorithm 3.44 (CRT square roots mod n = p*q). See include/rzmath.h. */
+rabin_err_t rz_sqrt_mod_crt(rz_t* x, rz_t* y, const rz_t* a, const rz_t* n,
+                            const rz_t* p, const rz_t* q)
+{
+  if (x == NULL || y == NULL || a == NULL || n == NULL || p == NULL ||
+      q == NULL)
+    return RABIN_ERR_NULL_PTR;
+
+  rabin_err_t err = RABIN_SUCCESS;
+  rz_t r, s, c, d, prod, t1, t2, one;
+  if (rz_init_multi(&r, &s, &c, &d, &prod, &t1, &t2, &one, NULL) !=
+      RABIN_SUCCESS)
+    return RABIN_ERR_OUT_OF_MEMORY;
+
+  // n must be exactly p*q with p, q coprime; the CRT combination below
+  // assumes both.
+  TRY(rz_mul(&prod, p, q));
+  if (rz_cmp(&prod, n) != 0) {
+    err = RABIN_ERR_INVALID_ARG;
+    goto cleanup;
+  }
+  TRY(rz_gcd_extended(&c, &d, &one, p, q));
+  if (!rz_is_eq_i64(&one, 1)) {
+    err = RABIN_ERR_INVALID_ARG;
+    goto cleanup;
+  }
+
+  // Roots modulo p and modulo q; each call returns (root, -root).
+  TRY(rz_sqrt_mod_p_fast(&r, &t1, p, a));
+  TRY(rz_sqrt_mod_p_fast(&s, &t2, q, a));
+
+  // x = (r*d*q + s*c*p) mod n  solves x = r (mod p), x = s (mod q);
+  // y = (r*d*q - s*c*p) mod n  solves y = r (mod p), y = -s (mod q).
+  TRY(rz_mul(&t1, &r, &d));
+  TRY(rz_mul(&t1, &t1, q));
+  TRY(rz_mul(&t2, &s, &c));
+  TRY(rz_mul(&t2, &t2, p));
+  TRY(rz_add(x, &t1, &t2));
+  TRY(rz_mod_pos(x, x, n));
+  TRY(rz_sub(y, &t1, &t2));
+  TRY(rz_mod_pos(y, y, n));
+
+cleanup:
+  rz_clear_multi(&r, &s, &c, &d, &prod, &t1, &t2, &one, NULL);
+  return err;
 }

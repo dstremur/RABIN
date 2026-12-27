@@ -2,7 +2,9 @@
 #define RZFIELD_H
 
 #include "rabin_errors.h"
+#include "rmat.h"
 #include "rpol.h"
+#include "rvec.h"
 #include "rz.h"
 
 typedef struct {
@@ -594,5 +596,118 @@ bool poly_ring_is_zero(const rpol_t* a);
  * @return true If a and b are equal ring elements.
  */
 bool poly_ring_equal(const rpol_t* a, const rpol_t* b);
+
+/**
+ * @brief Square-free factorization of a polynomial over \f$F_q\f$.
+ *
+ * Given a monic polynomial \f$f\f$ of degree \f$n \ge 1\f$ over
+ * \f$F_q = \Z/q\Z\f$ (q prime), compute the square-free factorization
+ * \f$f = \prod_i c_i^{m_i}\f$ where each \f$c_i\f$ is monic,
+ * non-constant, square-free, and pairwise coprime, and \f$m_i \ge 1\f$
+ * is its multiplicity. Trivial components \f$c_i = 1\f$ (allowed by
+ * Definition 3.109) are omitted and their multiplicities reported
+ * explicitly — the documented deviation from the handbook's product-form
+ * accumulator.
+ *
+ * Implements Algorithm 3.110 recursively. The printed step-2.2 loop has
+ * overlapping overlined variables in the source; the canonical Yun loop
+ * implemented here is: \f$a = \gcd(h,g)\f$, \f$l = h/a\f$, emit \f$l\f$
+ * with multiplicity \f$i\f$, \f$h \leftarrow a\f$, \f$g \leftarrow g/a\f$,
+ * \f$i \leftarrow i+1\f$, while \f$h \ne 1\f$. The p-th-root steps (2 and
+ * 2.3) are trivial over a prime field: by Fermat \f$c^q = c\f$, so the
+ * p-th root of \f$a(x^q)\f$ keeps the coefficients and divides the
+ * exponents by q; recursing there multiplies every emitted multiplicity
+ * by q.
+ *
+ * All polynomial arithmetic uses the coefficient ring \f$\Z/q\Z\f$ of
+ * @p fc. Input coefficients may be any integers: @p f is copied and its
+ * coefficients reduced mod q on entry; output coefficients are plain
+ * canonical representatives (see field_out()).
+ *
+ * Complexity:
+ *   - Time: \f$O(n^3)\f$ field operations worst case (repeated gcds and
+ *     divisions of degree-\f$n\f$ polynomials)
+ *   - Auxiliary memory: \f$O(n^2)\f$ bignums for the component table
+ *   - Output memory: \f$O(n^2)\f$ bignums
+ *
+ * @pre @p fc must have a prime modulus \f$q < 2^{64}\f$; @p f
+ *      must be monic (\f$\deg \ge 1\f$) with @p f->size > f->deg;
+ *      @p factors and @p exponents must be in a valid empty or
+ *      initialized state (both are re-initialized).
+ * @param[out] factors Receives the components \f$c_i\f$: row i holds the
+ *                     coefficients of \f$c_i\f$ as plain canonical
+ *                     representatives in \f$[0, q)\f$, zero-padded to a
+ *                     common width; the row count equals
+ *                     @p exponents->size.
+ * @param[out] exponents Receives the multiplicities \f$m_i\f$ (dynamic
+ *                       vector; element i pairs with row i of
+ *                       @p factors).
+ * @param[in]  f  Monic polynomial over \f$F_q\f$, degree \f$\ge 1\f$.
+ * @param[in]  fc Coefficient field \f$F_q\f$ (prime modulus).
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
+ * RABIN_ERR_INVALID_ARG (composite or oversized \f$q\f$, non-monic
+ * @p f, or degree 0), or RABIN_ERR_OUT_OF_MEMORY.
+ *
+ * @par Algorithm Reference:
+ * Handbook of Applied Cryptography [2], Algorithm 3.110 (square-free
+ * factorization, from Geddes, Czapor and Labahn); Definition 3.109.
+ *
+ * @see rpol_berlekamp(), rpol_xgcd(), field_ctx_init()
+ */
+rabin_err_t rpol_squarefree(rmat_t* factors, rvec_t* exponents, const rpol_t* f,
+                            field_ctx_t* fc);
+
+/**
+ * @brief Factor a square-free polynomial over \f$F_q\f$ (Berlekamp).
+ *
+ * Given a monic square-free polynomial \f$f\f$ of degree \f$n\f$ over
+ * \f$F_q = \Z/q\Z\f$ (q prime), compute its factorization into monic
+ * irreducible factors.
+ *
+ * Implements Algorithm 3.111: the matrix \f$M\f$ of the Frobenius map
+ * \f$v \mapsto v^q \bmod f\f$ in the monomial basis is built with
+ * poly_ring_pow() in \f$F_q[x]/(f)\f$ — column \f$i\f$ of \f$M\f$ holds
+ * the coefficients of \f$x^{iq} \bmod f\f$ (the transpose of the
+ * handbook's row convention \f$x^{iq} = \sum_j q_{ij} x^j\f$); a basis
+ * \f$v_1, \ldots, v_t\f$ of the fixed space \f$\{v : v^q \equiv v \pmod
+ * f\} = \operatorname{null}(M - I_n)\f$ is computed by Gauss-Jordan
+ * elimination over \f$F_q\f$ (t is the number of irreducible factors);
+ * then every factor candidate \f$h\f$ of degree \f$> 1\f$ is split by
+ * \f$\gcd(h, v_i - \alpha)\f$ for each \f$\alpha \in F_q\f$, replacing
+ * it by all gcds of degree \f$\ge 1\f$ (the product is preserved
+ * because each irreducible factor of \f$f\f$ divides exactly one
+ * \f$v_i - \alpha\f$). Square-freeness of the input is verified
+ * (\f$\gcd(f, f') = 1\f$); chain with rpol_squarefree() for polynomials
+ * with repeated factors.
+ *
+ * The \f$\alpha\f$-loop makes the algorithm efficient only for small q
+ * (Fact 3.112: \f$O(n^3 + tqn^2)\f$ field operations).
+ *
+ * Complexity:
+ *   - Time: \f$O(n^3 + t q n^2)\f$ field operations (Fact 3.112)
+ *   - Auxiliary memory: \f$O(n^2)\f$ bignums for the Q-matrix
+ *   - Output memory: \f$O(n^2)\f$ bignums
+ *
+ * @pre @p fc must have a prime modulus \f$q < 2^{64}\f$; @p f
+ *      must be monic, square-free, of degree \f$\ge 1\f$, with
+ *      @p f->size > f->deg; @p factors must be in a valid
+ *      empty or initialized state (it is re-initialized).
+ * @param[out] factors Receives the monic irreducible factors: row i
+ *                     holds the coefficients as plain canonical
+ *                     representatives in \f$[0, q)\f$, zero-padded to a
+ *                     common width.
+ * @param[in]  f  Monic square-free polynomial over \f$F_q\f$.
+ * @param[in]  fc Coefficient field \f$F_q\f$ (prime modulus).
+ * @return RABIN_SUCCESS on success, or RABIN_ERR_NULL_PTR,
+ * RABIN_ERR_INVALID_ARG (composite or oversized \f$q\f$, non-monic or
+ * non-square-free @p f, or degree 0), or RABIN_ERR_OUT_OF_MEMORY.
+ *
+ * @par Algorithm Reference:
+ * Handbook of Applied Cryptography [2], Algorithm 3.111 (Berlekamp's
+ * Q-matrix algorithm); Fact 3.112 (running time).
+ *
+ * @see rpol_squarefree(), poly_ring_pow(), rpol_xgcd()
+ */
+rabin_err_t rpol_berlekamp(rmat_t* factors, const rpol_t* f, field_ctx_t* fc);
 
 #endif

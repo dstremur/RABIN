@@ -184,9 +184,9 @@ rabin_err_t rns_add(rns_num_t* r, const rns_num_t* a, const rns_num_t* b,
  * RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * D. E. Knuth, "The Art of Computer Programming, Vol. 2: Seminumerical
- * Algorithms," 3rd ed., Addison-Wesley, 1997, Section 4.5.3 (Chinese
- * Remaindering, Garner's algorithm).
+ * D. E. Knuth [3], "The Art of Computer Programming, Vol. 2:
+ * Seminumerical Algorithms," 3rd ed., Addison-Wesley, 1997, Section
+ * 4.5.3 (Chinese remaindering, Garner's algorithm).
  * @see rns_import()
  */
 rabin_err_t rns_export(rz_t* a, rns_num_t* v, const rns_ctx_t* ctx);

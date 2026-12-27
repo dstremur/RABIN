@@ -48,3 +48,9 @@ git clone https://github.com/dstremur/RABIN.git
 cd RABIN
 make
 ```
+
+## References
+
+The `[1]`, `[2]`, … numbers cited in the Doxygen comments are listed in
+[REFERENCES.md](REFERENCES.md) — the two textbooks up top, the original
+papers behind them below.

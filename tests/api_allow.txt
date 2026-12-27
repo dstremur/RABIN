@@ -1,5 +1,4 @@
 # Public symbols declared in include/ but intentionally not yet defined in
-# src/. Each entry must reference the PLAN.md phase that resolves it.
+# src/. Each entry must reference the roadmap phase that resolves it.
 #
-# Ball arithmetic (PLAN.md Phase 8): constants and AGM land in B5,
-# transcendentals in B6.
+# Ball arithmetic: constants and AGM land in B5, transcendentals in B6.

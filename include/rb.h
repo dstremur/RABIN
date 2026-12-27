@@ -84,14 +84,80 @@ typedef enum {
 
 /* --- lifecycle ---------------------------------------------------------- */
 
+/**
+ * @brief Initialize a ball to the exact zero (\f$0 \pm 0\f$).
+ *
+ * @param[out] r Ball to initialize.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_init_multi(), rb_clear()
+ */
 rabin_err_t rb_init(rb_t* r);
+
+/**
+ * @brief Initialize multiple balls to the exact zero.
+ *
+ * Takes a NULL-terminated list of `rb_t*` pointers; the list must end
+ * with NULL.
+ *
+ * @param[out] r First ball; further balls follow as variadic arguments,
+ *               terminated by NULL.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_init(), rb_clear_multi()
+ */
 rabin_err_t rb_init_multi(rb_t* r, ...);
+
+/**
+ * @brief Free the midpoint mantissa storage of a ball.
+ *
+ * The exponent and radius fields are plain integers and need no freeing;
+ * the ball must not be used afterwards without re-initialization.
+ *
+ * @param[in,out] r Ball to free.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR.
+ * @see rb_init(), rb_clear_multi()
+ */
 rabin_err_t rb_clear(rb_t* r);
+
+/**
+ * @brief Free multiple balls.
+ *
+ * Takes a NULL-terminated list of `rb_t*` pointers; the list must end
+ * with NULL.
+ *
+ * @param[in,out] r First ball; further balls follow as variadic arguments,
+ *                  terminated by NULL.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR.
+ * @see rb_init_multi(), rb_clear()
+ */
 rabin_err_t rb_clear_multi(rb_t* r, ...);
+
+/**
+ * @brief Swap two balls by exchanging their fields.
+ *
+ * \f$O(1)\f$: only the struct fields are exchanged (`rz_swap()` on the
+ * midpoint mantissa plus plain integer swaps). Swapping a ball with
+ * itself is a no-op.
+ *
+ * @param[in,out] a First ball.
+ * @param[in,out] b Second ball.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR.
+ * @see rz_swap()
+ */
 rabin_err_t rb_swap(rb_t* a, rb_t* b);
 
 /* --- construction and conversion (exact unless noted) ------------------- */
 
+/**
+ * @brief Copy a ball exactly (mantissa, both exponents and radius).
+ *
+ * @param[out]   r Result ball; aliasing @p a is allowed.
+ * @param[in]    a Input ball.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_set_rz(), rb_round()
+ */
 rabin_err_t rb_set(rb_t* r, const rb_t* a);
 
 /**
@@ -109,8 +175,37 @@ rabin_err_t rb_set(rb_t* r, const rb_t* a);
  */
 rabin_err_t rb_round(rb_t* r, const rb_t* a, u64 prec);
 
+/**
+ * @brief Exact ball from an integer: midpoint \f$m\f$, radius 0.
+ *
+ * @param[out] r Result ball (exact).
+ * @param[in]  m Integer to wrap.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_set_i64(), rb_set_u64()
+ */
 rabin_err_t rb_set_rz(rb_t* r, const rz_t* m);
+
+/**
+ * @brief Exact ball from a 64-bit signed integer.
+ *
+ * @param[out] r Result ball (exact).
+ * @param[in]  v Value to wrap.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_set_rz(), rb_set_u64()
+ */
 rabin_err_t rb_set_i64(rb_t* r, i64 v);
+
+/**
+ * @brief Exact ball from a 64-bit unsigned integer.
+ *
+ * @param[out] r Result ball (exact).
+ * @param[in]  v Value to wrap.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_set_rz(), rb_set_i64()
+ */
 rabin_err_t rb_set_u64(rb_t* r, u64 v);
 
 /**
@@ -123,14 +218,33 @@ rabin_err_t rb_set_u64(rb_t* r, u64 v);
  * with RABIN_ERR_INVALID_ARG. Size limits (roughly 5e6 digits, decimal
  * scale within \f$10^{\pm 2^{20}}\f$) report RABIN_ERR_OVERFLOW.
  *
+ * @param[out] r Result ball (exact, radius 0); left untouched on error.
+ * @param[in]  s NUL-terminated decimal string.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ * RABIN_ERR_INVALID_ARG (no digits, malformed exponent, trailing
+ * garbage, or not exactly representable as a dyadic rational), or
+ * RABIN_ERR_OVERFLOW (beyond the size limits above).
  * @see rb_set_interval() to enclose an arbitrary decimal by a ball.
  */
 rabin_err_t rb_set_str(rb_t* r, const char* s);
 
 /**
- * @brief Smallest ball (within 1 ulp at `prec`) covering [lo, hi].
+ * @brief Smallest ball (within 1 ulp at `prec`) covering the interval
+ * \f$[\text{lo}, \text{hi}]\f$.
+ *
+ * Encloses the interval bounds as balls, computes their smallest common
+ * covering ball at `prec` midpoint bits.
+ *
+ * @param[out] r    Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  lo   Lower interval bound.
+ * @param[in]  hi   Upper interval bound.
+ * @param[in]  prec Target midpoint precision in bits (>= 1).
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_INVALID_ARG (prec == 0, or @p hi provably below
+ *         @p lo), or RABIN_ERR_OUT_OF_MEMORY.
  * @pre lo, hi must intersect or be ordered lo <= hi as interval bounds;
  *      RABIN_ERR_INVALID_ARG when hi < lo is provable.
+ * @see rb_set(), rb_contains()
  */
 rabin_err_t rb_set_interval(rb_t* r, const rb_t* lo, const rb_t* hi, u64 prec);
 
@@ -208,47 +322,297 @@ rabin_err_t rb_sqr(rb_t* r, const rb_t* a, u64 prec);
  * @pre b must exclude zero (`rb_excludes_zero()`), otherwise
  *      RABIN_ERR_DIV_BY_ZERO is returned and r is poisoned to 0 ± 0.
  */
+/**
+ * @brief Division \f$a / b\f$.
+ *
+ * @param[out] r    Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  a    Dividend.
+ * @param[in]  b    Divisor.
+ * @param[in]  prec Target midpoint precision in bits (>= 1).
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_INVALID_ARG for prec == 0, RABIN_ERR_DIV_BY_ZERO when
+ *         @p b cannot be proven to exclude zero, RABIN_ERR_OVERFLOW, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @pre b must exclude zero (`rb_excludes_zero()`), otherwise
+ *      RABIN_ERR_DIV_BY_ZERO is returned and r is poisoned to 0 ± 0.
+ * @see rb_inv(), rb_round()
+ */
 rabin_err_t rb_div(rb_t* r, const rb_t* a, const rb_t* b, u64 prec);
 
-/** @brief Reciprocal; same precondition as rb_div(). */
+/**
+ * @brief Reciprocal \f$1 / a\f$; same precondition as rb_div().
+ *
+ * @param[out] r    Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  a    Operand.
+ * @param[in]  prec Target midpoint precision in bits (>= 1).
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_INVALID_ARG for prec == 0, RABIN_ERR_DIV_BY_ZERO when
+ *         @p a cannot be proven to exclude zero, RABIN_ERR_OVERFLOW, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @pre a must exclude zero (`rb_excludes_zero()`), otherwise
+ *      RABIN_ERR_DIV_BY_ZERO is returned and r is poisoned to 0 ± 0.
+ * @see rb_div()
+ */
 rabin_err_t rb_inv(rb_t* r, const rb_t* a, u64 prec);
 
 /**
- * @brief Square root.
+ * @brief Square root of a provably nonnegative ball.
+ *
+ * Computes rigorous bounds \f$[\lfloor\sqrt{lo}\rfloor,
+ * \lceil\sqrt{hi}\rceil]\f$ on scaled integer bounds and stores their
+ * midpoint with a covering radius.
+ *
+ * @param[out] r    Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  a    Operand.
+ * @param[in]  prec Target midpoint precision in bits (>= 1).
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_INVALID_ARG (prec == 0 or @p a not provably
+ *         nonnegative), RABIN_ERR_OVERFLOW, or RABIN_ERR_OUT_OF_MEMORY.
  * @pre a must be nonnegative (`rb_is_nonneg()`), otherwise
  *      RABIN_ERR_INVALID_ARG is returned and r is poisoned to 0 ± 0.
+ * @see rb_is_nonneg(), rb_round()
  */
 rabin_err_t rb_sqrt(rb_t* r, const rb_t* a, u64 prec);
 
+/**
+ * @brief Integer power \f$a^k\f$ by repeated squaring.
+ *
+ * \f$k = 0\f$ yields the exact ball 1; \f$k = 1\f$ is a rounding of @p a
+ * to `prec` bits. Intermediate working precision grows with
+ * \f$\lfloor\log_2 k\rfloor\f$ guard bits to keep the result accurate at
+ * `prec`.
+ *
+ * @param[out] r    Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  a    Base.
+ * @param[in]  k    Exponent (any nonnegative `u64`).
+ * @param[in]  prec Target midpoint precision in bits (>= 1).
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_INVALID_ARG for prec == 0, RABIN_ERR_OVERFLOW, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_mul(), rb_sqr()
+ */
 rabin_err_t rb_pow_u64(rb_t* r, const rb_t* a, u64 k, u64 prec);
 
 /* --- exact operations ---------------------------------------------------- */
 
+/**
+ * @brief Negation \f$-a\f$ (exact: midpoint sign flips, radius unchanged).
+ *
+ * @param[out] r Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  a Operand.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_abs()
+ */
 rabin_err_t rb_neg(rb_t* r, const rb_t* a);
+
+/**
+ * @brief Absolute value \f$\lvert a \rvert\f$ (exact: midpoint sign
+ * cleared, radius unchanged).
+ *
+ * @param[out] r Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  a Operand.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_neg()
+ */
 rabin_err_t rb_abs(rb_t* r, const rb_t* a);
+
+/**
+ * @brief Scale by \f$2^k\f$: both midpoint and radius exponents shift by
+ * \f$+k\f$ (exact — no rounding, radius unchanged).
+ *
+ * @param[out] r Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  a Operand.
+ * @param[in]  k Shift amount; values above \f$\texttt{INT64\_MAX}\f$ or a
+ *               shifted exponent leaving \f$[\texttt{RB\_EXP\_MIN},
+ *               \texttt{RB\_EXP\_MAX}]\f$ report RABIN_ERR_OVERFLOW.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_OVERFLOW, or RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_div_2exp()
+ */
 rabin_err_t rb_mul_2exp(rb_t* r, const rb_t* a, u64 k);
+
+/**
+ * @brief Scale by \f$2^{-k}\f$ (exact inverse of rb_mul_2exp(): both
+ * exponents shift by \f$-k\f$, radius unchanged).
+ *
+ * @param[out] r Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  a Operand.
+ * @param[in]  k Shift amount; same overflow rules as rb_mul_2exp().
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_OVERFLOW, or RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_mul_2exp()
+ */
 rabin_err_t rb_div_2exp(rb_t* r, const rb_t* a, u64 k);
 
 /* --- relations and predicates -------------------------------------------- */
 
+/* All predicates are conservative and NULL-safe: anything that cannot be
+ * proven from the exact bound machinery (including NULL input) answers
+ * false. */
+
+/**
+ * @brief True iff the radius is zero — the ball denotes a single exact
+ * real value.
+ *
+ * @param[in] a Ball to test.
+ * @return true iff \f$a\f$ is exact (\f$r_m = 0\f$), false otherwise
+ * (including NULL).
+ * @see rb_is_exact_zero(), rb_rel_accuracy_bits()
+ */
 bool rb_is_exact(const rb_t* a);
+
+/**
+ * @brief True iff the ball is the exact zero (\f$0 \pm 0\f$).
+ *
+ * @param[in] a Ball to test.
+ * @return true iff \f$a\f$ is exact with zero midpoint, false otherwise
+ * (including NULL).
+ * @see rb_is_exact(), rb_contains_zero()
+ */
 bool rb_is_exact_zero(const rb_t* a);
+
+/**
+ * @brief True iff zero is not provably excluded — the interval
+ * \f$[\text{mid} - \text{rad},\ \text{mid} + \text{rad}]\f$ may contain
+ * 0 (its lower bound is not provably positive and its upper bound not
+ * provably negative).
+ *
+ * @param[in] a Ball to test.
+ * @return true iff zero may lie inside \f$a\f$, false if zero is proven
+ * excluded or @p a is NULL.
+ * @see rb_excludes_zero(), rb_is_pos()
+ */
 bool rb_contains_zero(const rb_t* a);
+
+/**
+ * @brief True iff zero is provably outside the ball (lower bound strictly
+ * positive or upper bound strictly negative).
+ *
+ * @param[in] a Ball to test.
+ * @return true iff \f$a\f$ provably excludes zero, false otherwise
+ * (including NULL).
+ * @see rb_contains_zero(), rb_div()
+ */
 bool rb_excludes_zero(const rb_t* a);
+
+/**
+ * @brief True iff every real in the ball is strictly positive (lower
+ * bound provably \f$> 0\f$).
+ *
+ * @param[in] a Ball to test.
+ * @return true iff \f$a\f$ is provably positive, false otherwise
+ * (including NULL).
+ * @see rb_is_nonneg(), rb_is_neg()
+ */
 bool rb_is_pos(const rb_t* a);
+
+/**
+ * @brief True iff every real in the ball is nonnegative (lower bound
+ * provably \f$\ge 0\f$).
+ *
+ * @param[in] a Ball to test.
+ * @return true iff \f$a\f$ is provably nonnegative, false otherwise
+ * (including NULL).
+ * @see rb_is_pos(), rb_sqrt()
+ */
 bool rb_is_nonneg(const rb_t* a);
+
+/**
+ * @brief True iff every real in the ball is strictly negative (upper
+ * bound provably \f$< 0\f$).
+ *
+ * @param[in] a Ball to test.
+ * @return true iff \f$a\f$ is provably negative, false otherwise
+ * (including NULL).
+ * @see rb_is_neg(), rb_is_nonpos()
+ */
 bool rb_is_neg(const rb_t* a);
+
+/**
+ * @brief True iff every real in the ball is nonpositive (upper bound
+ * provably \f$\le 0\f$).
+ *
+ * @param[in] a Ball to test.
+ * @return true iff \f$a\f$ is provably nonpositive, false otherwise
+ * (including NULL).
+ * @see rb_is_neg(), rb_is_nonneg()
+ */
 bool rb_is_nonpos(const rb_t* a);
+
+/**
+ * @brief True iff the ball \f$b\f$ is provably contained in \f$a\f$
+ * (both endpoint comparisons decided in favor).
+ *
+ * Undecidable endpoint comparisons answer conservatively false.
+ *
+ * @param[in] a Outer ball.
+ * @param[in] b Inner ball.
+ * @return true iff \f$b \subseteq a\f$ is provable, false otherwise
+ * (including NULL arguments).
+ * @see rb_intersects(), rb_cmp()
+ */
 bool rb_contains(const rb_t* a, const rb_t* b);
+
+/**
+ * @brief True iff the two balls provably overlap (\f$a\f$'s lower bound
+ * at or below \f$b\f$'s upper bound, and vice versa).
+ *
+ * Undecidable endpoint comparisons answer conservatively false.
+ *
+ * @param[in] a First ball.
+ * @param[in] b Second ball.
+ * @return true iff \f$a \cap b \ne \emptyset\f$ is provable, false
+ * otherwise (including NULL arguments).
+ * @see rb_contains(), rb_cmp()
+ */
 bool rb_intersects(const rb_t* a, const rb_t* b);
+
+/**
+ * @brief True iff both balls are exact and hold the same value.
+ *
+ * Overlapping non-exact balls with equal midpoints are NOT equal here;
+ * use rb_cmp() (RB_CMP_UNKNOWN) or rb_contains() for those.
+ *
+ * @param[in] a First ball.
+ * @param[in] b Second ball.
+ * @return true iff \f$a = b\f$ exactly, false otherwise (including NULL
+ * arguments or non-exact operands).
+ * @see rb_is_exact(), rb_cmp()
+ */
 bool rb_equal(const rb_t* a, const rb_t* b);
+
+/**
+ * @brief Tri-state comparison of two balls.
+ *
+ * Compares endpoint bounds: @p a provably above @p b gives
+ * RB_CMP_GREATER, provably below gives RB_CMP_LESS, both exact and equal
+ * gives RB_CMP_EQUAL, and anything else (including overlapping balls)
+ * gives RB_CMP_UNKNOWN — a result, not an error.
+ *
+ * @param[out] out Comparison verdict; set to RB_CMP_UNKNOWN before any
+ *                 work, so it stays UNKNOWN on error.
+ * @param[in]  a   First ball.
+ * @param[in]  b   Second ball.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR, or
+ *         RABIN_ERR_OUT_OF_MEMORY.
+ * @see rb_contains(), rb_equal()
+ */
 rabin_err_t rb_cmp(rb_cmp_t* out, const rb_t* a, const rb_t* b);
 
 /* --- diagnostics and output ----------------------------------------------- */
 
 /**
  * @brief Certified relative precision in bits, approximately
- *        bits(|m|) - ceil(log2(radius)); INT64_MAX for the exact zero ball.
+ *        \f$\text{bits}(|m|) - \lceil \log_2(\text{radius}) \rceil\f$;
+ *        INT64_MAX for the exact zero ball.
+ *
+ * @param[in] a Ball to measure.
+ * @return The certified relative precision in bits (0 for NULL input,
+ * INT64_MAX for an exact ball, clamped at 0 when the radius dominates
+ * the midpoint).
+ * @see rb_is_exact(), rb_get_decimal()
  */
 i64 rb_rel_accuracy_bits(const rb_t* a);
 
@@ -257,7 +621,15 @@ i64 rb_rel_accuracy_bits(const rb_t* a);
  *
  * Nothing is rounded: the decimal strings are the exact integers m and rm
  * with their binary exponents. `digits` is accepted for API symmetry but
- * ignored. RABIN_ERR_INVALID_ARG if `cap` is too small.
+ * ignored.
+ *
+ * @param[in]  a     Ball to render.
+ * @param[in]  digits Unused width hint (kept for API symmetry).
+ * @param[out] out   Output buffer (NUL-terminated on success).
+ * @param[in]  cap   Size of `out` in bytes.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR, or
+ *         RABIN_ERR_INVALID_ARG if `cap` is too small.
+ * @see rb_get_decimal(), rb_print()
  */
 rabin_err_t rb_to_string(const rb_t* a, u64 digits, char* out, size_t cap);
 
@@ -291,6 +663,11 @@ rabin_err_t rb_get_decimal(const rb_t* a, char* out, size_t cap);
  *        (same rendering as rb_get_decimal()); falls back to the raw
  *        `m*2^e +/- rm*2^re` debug form when the magnitude exceeds the
  *        decimal render caps.
+ *
+ * @param[in] a Ball to print.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR, or
+ *         RABIN_ERR_OUT_OF_MEMORY (buffer allocation failure).
+ * @see rb_get_decimal(), rb_to_string()
  */
 rabin_err_t rb_print(const rb_t* a);
 
@@ -299,27 +676,73 @@ rabin_err_t rb_print(const rb_t* a);
  * is below the guard target; guard bits scale with prec internally. */
 
 /**
- * @brief Constants cached in a lazily-initialized global registry.
+ * @brief \f$\pi\f$ cached in the lazily-initialized global registry.
  *
- * Computed on demand and cached; a request at or below the cached
- * precision is served from the cache, a higher one recomputes. Not
+ * Constants are computed on demand and cached; a request at or below the
+ * cached precision is served from the cache, a higher one recomputes. Not
  * thread-safe; call rb_clear_constants() to free the registry (required
  * for leak-clean runs).
  *
  * @param[out] r    Result ball; poisoned to 0 ± 0 on error.
- * @param[in]  prec Midpoint precision in bits, 1 .. 2^40. For
- *                  rb_set_gamma() the rigorous accuracy is capped at
- *                  about 230 bits (Euler-Maclaurin remainder); the
- *                  returned ball states the achieved accuracy.
- * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR, or
- *         RABIN_ERR_INVALID_ARG (prec == 0 or above the cap);
- *         RABIN_ERR_OUT_OF_MEMORY or RABIN_ERR_OVERFLOW from the series.
- * @see rb_clear_constants(), rb_agm()
+ * @param[in]  prec Midpoint precision in bits, 1 .. 2^40.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_INVALID_ARG (prec == 0 or above the cap),
+ *         RABIN_ERR_OUT_OF_MEMORY, or RABIN_ERR_OVERFLOW.
+ * @see rb_set_ln2(), rb_set_gamma(), rb_set_e(), rb_clear_constants()
  */
 rabin_err_t rb_set_pi(rb_t* r, u64 prec);
+
+/**
+ * @brief \f$\ln 2\f$ cached in the global constant registry (same
+ * caching and thread-safety rules as rb_set_pi()).
+ *
+ * @param[out] r    Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  prec Midpoint precision in bits, 1 .. 2^40.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_INVALID_ARG (prec == 0 or above the cap),
+ *         RABIN_ERR_OUT_OF_MEMORY, or RABIN_ERR_OVERFLOW.
+ * @see rb_set_pi(), rb_ln(), rb_clear_constants()
+ */
 rabin_err_t rb_set_ln2(rb_t* r, u64 prec);
+
+/**
+ * @brief Euler's constant \f$\gamma\f$ cached in the global constant
+ * registry (same caching rules as rb_set_pi()). The rigorous accuracy is
+ * capped at about 230 bits (Euler-Maclaurin remainder); the returned
+ * ball states the achieved accuracy.
+ *
+ * @param[out] r    Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  prec Midpoint precision in bits, 1 .. 2^40 (effective cap
+ *                  ~230 bits).
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_INVALID_ARG (prec == 0 or above the cap),
+ *         RABIN_ERR_OUT_OF_MEMORY, or RABIN_ERR_OVERFLOW.
+ * @see rb_set_pi(), rb_clear_constants()
+ */
 rabin_err_t rb_set_gamma(rb_t* r, u64 prec);
+
+/**
+ * @brief Euler's number \f$e\f$ cached in the global constant registry
+ * (same caching and thread-safety rules as rb_set_pi()).
+ *
+ * @param[out] r    Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  prec Midpoint precision in bits, 1 .. 2^40.
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_INVALID_ARG (prec == 0 or above the cap),
+ *         RABIN_ERR_OUT_OF_MEMORY, or RABIN_ERR_OVERFLOW.
+ * @see rb_set_pi(), rb_exp(), rb_clear_constants()
+ */
 rabin_err_t rb_set_e(rb_t* r, u64 prec);
+
+/**
+ * @brief Free the lazily-initialized global constant registry.
+ *
+ * The registry is rebuilt on the next rb_set_pi() / rb_set_ln2() /
+ * rb_set_gamma() / rb_set_e() call. Required for leak-clean runs.
+ *
+ * @return RABIN_SUCCESS always.
+ * @see rb_set_pi(), rb_set_ln2(), rb_set_gamma(), rb_set_e()
+ */
 rabin_err_t rb_clear_constants(void);
 
 /**
@@ -373,10 +796,26 @@ rabin_err_t rb_exp(rb_t* r, const rb_t* x, u64 prec);
 rabin_err_t rb_ln(rb_t* r, const rb_t* a, u64 prec);
 
 /**
- * @brief Arithmetic-geometric mean of two strictly positive balls.
+ * @brief Arithmetic-geometric mean \f$M(a, b)\f$ of two strictly positive
+ * balls.
+ *
+ * Runs the AGM iteration \f$a_{n+1} = (a_n + b_n)/2\f$,
+ * \f$b_{n+1} = \sqrt{a_n b_n}\f$ with ball semantics until the enclosure
+ * \f$[b_n, a_n]\f$ is tighter than `prec`; the certified enclosure of the
+ * true AGM is returned.
+ *
+ * @param[out] r    Result ball; poisoned to 0 ± 0 on error.
+ * @param[in]  a    First operand (strictly positive).
+ * @param[in]  b    Second operand (strictly positive).
+ * @param[in]  prec Target midpoint precision in bits (>= 1).
+ * @return RABIN_SUCCESS on success, RABIN_ERR_NULL_PTR,
+ *         RABIN_ERR_INVALID_ARG (prec == 0 or an operand not provably
+ *         positive), RABIN_ERR_OVERFLOW, or RABIN_ERR_OUT_OF_MEMORY.
  * @pre rb_is_pos(a) && rb_is_pos(b); RABIN_ERR_INVALID_ARG otherwise.
- * @par Algorithm Reference: Gauss/Salamin/Brent AGM; the certified
- * enclosure AGM(a,b) in [b_n, a_n] of the AGM iteration is returned.
+ * @par Algorithm Reference:
+ * Gauss's arithmetic-geometric mean iteration; the certified enclosure
+ * of AGM(a,b) is the interval [b_n, a_n] returned here.
+ * @see rb_sqrt(), rb_mul()
  */
 rabin_err_t rb_agm(rb_t* r, const rb_t* a, const rb_t* b, u64 prec);
 

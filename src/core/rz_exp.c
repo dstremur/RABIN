@@ -84,54 +84,9 @@ rabin_err_t rz_mont_exp(rz_t* r_bar, const rz_t* a_bar, const rz_t* d,
     return RABIN_SUCCESS;
   }
 
-  // Fixed window w = 4: precompute the odd powers a^1, a^3, ..., a^15
-  // in Montgomery form (tab[1] = a_bar, tab[v] = tab[v-2] * a^2)
-  // Algorithm 14.85 Handbook of Applied Crypto
-  rz_t tab[16];
-  for (u64 i = 0; i < 16; i++) rz_init(&tab[i]);
-
-  TRY(rz_copy(&tab[1], a_bar));
-  TRY(rz_mont_mul(&tab[2], a_bar, a_bar, ctx));
-  for (u64 v = 3; v <= 15; v += 2) {
-    TRY(rz_mont_mul(&tab[v], &tab[v - 2], &tab[2], ctx));
-  }
-
-  // Start with the most significant bit: r = a
-  TRY(rz_copy(r_bar, a_bar));
-  i64 i = bits - 2;
-
-  while (i >= 0) {
-    if (!rz_get_bit(d, i)) {
-      TRY(rz_mont_mul(r_bar, r_bar, r_bar, ctx));
-      i--;
-      continue;
-    }
-
-    // d[i] == 1: window of length L (1..4) ending in a 1-bit
-    i64 L = 1;
-    while (L < 4 && (i - L) >= 0 && rz_get_bit(d, i - L)) {
-      L++;
-    }
-
-    // wval = the L-bit value of bits i .. i-L+1 (odd, 1..15)
-    u64 wval = 0;
-    for (i64 k = i; k >= i - L + 1; k--) {
-      wval = (wval << 1) | (u64)rz_get_bit(d, k);
-    }
-
-    // r = r^(2^L) * a^wval
-    for (i64 k = 0; k < L; k++) {
-      TRY(rz_mont_mul(r_bar, r_bar, r_bar, ctx));
-    }
-    TRY(rz_mont_mul(r_bar, r_bar, &tab[wval], ctx));
-
-    i = i - L;
-  }
-
-  err = RABIN_SUCCESS;
-cleanup:
-  for (u64 i = 0; i < 16; i++) rz_clear(&tab[i]);
-  return err;
+  // Sliding window with w = 4 (Algorithm 14.85) for long exponents;
+  // the general-k engine is rz_mod_exp_window() in rz_exp_methods.c.
+  return rz_mod_exp_window(r_bar, a_bar, d, ctx, 4);
 }
 
 rabin_err_t rz_mod_exp_slow(rz_t* r, const rz_t* a, const rz_t* b,

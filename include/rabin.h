@@ -114,6 +114,8 @@
 #include "rvec.h"
 #include "rz.h"
 #include "rzcert.h"
+#include "rzdlp.h"
+#include "rzexp.h"
 #include "rzfactor.h"
 #include "rzfield.h"
 #include "rzlimb.h"
@@ -123,6 +125,7 @@
 #include "rzprime.h"
 #include "rzrabin.h"
 #include "rzrand.h"
+#include "rzsubset.h"
 #include "u64.h"
 
 /* Ideas

@@ -101,8 +101,9 @@ rabin_err_t rzcert_clear(rzcert_t* cert);
  *               base_case_bound.
  *
  * @par Algorithm Reference:
- * J. B. Pocklington, "On the Factorization of Large Integers,"
- * Proceedings of the Cambridge Philosophical Society, vol. 78, 1975.
+ * H. C. Pocklington [9], "The determination of the prime or composite
+ * nature of large numbers by Fermat's theorem," Proceedings of the
+ * Cambridge Philosophical Society 18 (1914), 29–30.
  */
 bool rzcert_verify(const rzcert_t* cert, u64 base_case_bound);
 

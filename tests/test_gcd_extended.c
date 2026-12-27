@@ -136,6 +136,12 @@ static void run_case(const char* name, const char* a_str, const char* b_str)
   rz_gcd_extended(&u, &v, &d, &a, &b);
   assert_gcd_ext(detail, a_str, b_str, &u, &v, &d, &a, &b, gg);
 
+  // Same expectations for the binary (Algorithm 14.61) variant:
+  // d == GMP gcd and the Bezout identity u*a + v*b == d.
+  snprintf(detail, sizeof(detail), "rz_gcd_extended_binary [%s]", name);
+  rz_gcd_extended_binary(&u, &v, &d, &a, &b);
+  assert_gcd_ext(detail, a_str, b_str, &u, &v, &d, &a, &b, gg);
+
   rz_clear_multi(&a, &b, &u, &v, &d, NULL);
   mpz_clears(za, zb, gg, gx, gy, NULL);
 }

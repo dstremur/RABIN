@@ -89,9 +89,11 @@ static inline void lucas_chain_step(rz_t* v, const rz_t* inv2, const rz_t* n,
  *
  * The second condition depends only on c, so the qualifying c values are
  * collected once; the b-loop then evaluates only the first Jacobi symbol.
+ *
+ * Internal helper of the QFT pipeline; not part of the public API.
  */
-bool qft_select_parameters(const rz_t* n, rz_t* out_b, rz_t* out_c,
-                           rz_t* out_delta)
+static bool qft_select_parameters(const rz_t* n, rz_t* out_b, rz_t* out_c,
+                                  rz_t* out_delta)
 {
   rz_t c, neg_c, delta;
   if (rz_init_multi(&c, &neg_c, &delta, NULL) != RABIN_SUCCESS) return false;

@@ -248,9 +248,9 @@ rabin_err_t rpol_sub(rpol_t* r, const rpol_t* p, const rpol_t* q);
  * or RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * C. M. Cooley and J. W. Tukey, "An Algorithm for the Machine
- * Calculation of Complex Fourier Series," Mathematics of Computation,
- * vol. 19, no. 90, 1965.
+ * C. M. Cooley and J. W. Tukey [20], "An Algorithm for the Machine
+ * Calculation of Complex Fourier Series," Mathematics of Computation
+ * 19 (1965), 297–301.
  * @see rpol_mul_ntt_u64(), rpol_mul_school()
  */
 rabin_err_t rpol_mul_ntt(rpol_t* r, const rpol_t* p, const rpol_t* q);
@@ -283,9 +283,9 @@ rabin_err_t rpol_mul_ntt(rpol_t* r, const rpol_t* p, const rpol_t* q);
  * or RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * C. M. Cooley and J. W. Tukey, "An Algorithm for the Machine
- * Calculation of Complex Fourier Series," Mathematics of Computation,
- * vol. 19, no. 90, 1965.
+ * C. M. Cooley and J. W. Tukey [20], "An Algorithm for the Machine
+ * Calculation of Complex Fourier Series," Mathematics of Computation
+ * 19 (1965), 297–301.
  * @see rpol_mul_ntt(), rpol_mul_school()
  */
 rabin_err_t rpol_mul_ntt_u64(rpol_t* r, const rpol_t* p, const rpol_t* q);
@@ -363,8 +363,8 @@ rabin_err_t rpol_mul(rpol_t* r, const rpol_t* p, const rpol_t* q);
  * left unchanged.
  *
  * @par Algorithm Reference:
- * D. E. Knuth, The Art of Computer Programming, Vol. 2: Seminumerical
- * Algorithms, 3rd ed., Addison-Wesley, 1997, section 4.6.1,
+ * D. E. Knuth [3], "The Art of Computer Programming, Vol. 2:
+ * Seminumerical Algorithms," 3rd ed., Addison-Wesley, 1997, section 4.6.1,
  * Algorithm P (pseudodivision).
  * @see rpol_div_exact(), rpol_gcd()
  */
@@ -465,9 +465,10 @@ rabin_err_t rpol_primitive_part(rpol_t* pp, const rpol_t* p);
  * RABIN_ERR_OUT_OF_MEMORY.
  *
  * @par Algorithm Reference:
- * D. E. Knuth, The Art of Computer Programming, Vol. 2: Seminumerical
- * Algorithms, 3rd ed., Addison-Wesley, 1997, section 4.6.1 (gcd in
- * \f$\Z[x]\f$); H. Cohen, A Course in Computational Algebraic Number
+ * D. E. Knuth [3], "The Art of Computer Programming, Vol. 2:
+ * Seminumerical Algorithms," 3rd ed., Addison-Wesley, 1997, section 4.6.1 (gcd
+ * in
+ * \f$\Z[x]\f$); H. Cohen [1], A Course in Computational Algebraic Number
  * Theory, Springer, 1993, Algorithm 3.5.4 (reduced PRS).
  * @warning The reduced PRS has slightly worse coefficient growth than the
  * subresultant PRS (Cohen, Algorithm 3.5.9); swap it in if this becomes a
