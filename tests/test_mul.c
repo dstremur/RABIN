@@ -512,8 +512,8 @@ static void benchmark_mul_ntt_vs_karat(int limbs, int ratio)
 static void run_ntt_benchmark()
 {
   printf("\n--- rz_mul: Karatsuba vs NTT (internal) ---\n");
-  int sizes[] = {8192,   16384,  32768,  65536,  100000,  131072,  200000,
-                 262144, 256000, 300000, 500000, 1000000, 2000000, 4000000};
+  int sizes[] = {8192,   16384,  32768,  65536,  100000, 131072,
+                 200000, 262144, 256000, 300000, 500000, 1000000};
   for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
     benchmark_mul_ntt_vs_karat(sizes[i], 1);
   }
@@ -635,8 +635,8 @@ int main()
   benchmark_mul(462144, bench_budget(462144), state);
   benchmark_mul(562144, bench_budget(562144), state);
   benchmark_mul(662144, bench_budget(662144), state);
-  benchmark_mul(1000000, bench_budget(1000000), state);
-  benchmark_mul(2000000, bench_budget(2000000), state);
+  // benchmark_mul(1000000, bench_budget(1000000), state);
+  //  benchmark_mul(2000000, bench_budget(2000000), state);
   // benchmark_mul(4000000, bench_budget(4000000), state);
   // benchmark_mul(5000000, bench_budget(5000000), state);
   // benchmark_mul(6000000, bench_budget(6000000), state);

@@ -209,10 +209,10 @@ int main()
   benchmark_mul(4096);
   benchmark_mul(8192);
   benchmark_mul(10000);
-  benchmark_mul(1 << 14);
+  /*benchmark_mul(1 << 14);
   benchmark_mul(1 << 15);
   benchmark_mul(1 << 16);
-  /*  benchmark_mul(1 << 17);
+    benchmark_mul(1 << 17);
     benchmark_mul(1 << 18);
     benchmark_mul(1 << 19);
    */
